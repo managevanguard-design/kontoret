@@ -104,9 +104,8 @@ export function enableShadows(root: THREE.Object3D): void {
 }
 
 /** A box whose texture keeps its real size: one picture for every `size` metres, whatever the shape */
-export function tiledBox(w: number, h: number, d: number, mat: THREE.MeshStandardMaterial, size = 2.6): THREE.Mesh {
-  const geo = new THREE.BoxGeometry(w, h, d), uv = geo.attributes.uv, rep = mat.map?.repeat ?? new THREE.Vector2(1, 1);
-  const face = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
-  for (let i = 0; i < uv.count; i++) { const [a, b] = face[Math.floor(i / 4)]; uv.setXY(i, (uv.getX(i) * a) / size / rep.x, (uv.getY(i) * b) / size / rep.y); }
+export function tiledBox(w: number, h: number, d: number, mat: THREE.Material, size = 2.6, shift = 0): THREE.Mesh {
+  const geo = new THREE.BoxGeometry(w, h, d), uv = geo.attributes.uv, face = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  for (let i = 0; i < uv.count; i++) { const [a, b] = face[Math.floor(i / 4)]; uv.setXY(i, (uv.getX(i) * a) / size + shift, (uv.getY(i) * b) / size); }
   return mesh(geo, mat);
 }

@@ -3,6 +3,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { SSAOPass } from "three/examples/jsm/postprocessing/SSAOPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 
 export interface PostFx {
@@ -30,7 +31,14 @@ export function createPostFx(
   ssao.maxDistance = 0.14;
   composer.addPass(ssao);
 
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.28, 0.4, 0.88);
+  // A sharp glint in the polished floor can exceed what the picture buffer holds, and bloom would spread it as a black field
+  composer.addPass(new ShaderPass({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: "varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+    fragmentShader: "uniform sampler2D tDiffuse;varying vec2 u;void main(){vec4 c=texture2D(tDiffuse,u);if(isnan(c.r+c.g+c.b)||isinf(c.r+c.g+c.b))c=vec4(.01,.008,.006,1.);gl_FragColor=vec4(min(c.rgb,vec3(8.)),1.);}",
+  }));
+
+  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.35, 0.4, 0.88);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
@@ -51,7 +59,7 @@ export function createPostFx(
       } else if (level === "medium") {
         ssao.enabled = false;
         bloom.enabled = true;
-        bloom.strength = 0.28;
+        bloom.strength = 0.35;
       } else {
         ssao.enabled = false;
         bloom.enabled = false;

@@ -50,3 +50,7 @@ code { display: block; max-height: 140px; overflow: auto; padding: 8px 10px; bor
 .desk { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 12px; text-align: left; background: none; } .desk b { font-weight: 600; white-space: nowrap; } .desk span { margin-left: auto; color: var(--soft); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .desk.on { background: #3b2c1b; } .num { width: 22px; color: var(--brass); }
 input[type=range] { width: 100%; accent-color: var(--warm); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; } .chip { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 11px; border-radius: 17px; background: var(--lift); font-size: 14px; }
+.dot.g-green { background: #8fc98a; } .dot.g-yellow { background: #f2c94c; } .dot.g-red { background: #ef6a50; }
+.pills.two { grid-template-columns: 1fr 1fr; } .why:empty { display: none; } .why { color: var(--warm); }
+.check { display: flex; align-items: center; gap: 8px; pointer-events: auto; cursor: pointer; } .check input { width: 18px; height: 18px; accent-color: var(--warm); }

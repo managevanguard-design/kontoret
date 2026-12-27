@@ -2,10 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ACTIVE_FLOORS, BRIDGES, DESKS, FLOORS, deskById, floorId, type DeskDef, type Runner } from "../src/shared/registry";
-import { SCHEMA, clamp, topLamp, type Approval, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type RunnerView, type Task } from "../src/shared/types";
+import { SCHEMA, clamp, topLamp, type Approval, type Capacity, type UsageState, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type RunnerView, type Task } from "../src/shared/types";
 import { ClaudeRun, findClaude, loggedIn, splitReply, type RunResult } from "./claudeRunner";
 import { inside, listDir, readJson, writeAtomic, writeJson } from "./files";
 import { audit, writeAudit } from "./guardianAudit";
+import { jobsFor, runJob, stopJobs, type RunningJob } from "./localJobs";
 
 export interface ControlConfig {
   grokWebhookUrl: string;
@@ -16,6 +17,8 @@ export interface ControlConfig {
   autoHandoffToClaude: boolean;
   projectWorkspaces: Record<string, string>;
   gamesRoot: string;
+  /** Folder for usage-state.json */
+  usageDir: string;
 }
 export interface ControlHost {
   emit: (state: KontoretState) => void;
@@ -23,7 +26,7 @@ export interface ControlHost {
   notify: (title: string, body: string) => void;
 }
 interface ExternalStatus { state?: string; summary?: string; updatedAt?: string; assets?: unknown; taskId?: string; lamp?: string; approval?: { required?: boolean; kind?: string; title?: string } }
-interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number }
+interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null }
 
 const OPEN: Task["status"][] = ["queued", "running", "waiting_owner", "cooldown_hold", "ready_approval"];
 const KINDS: ApprovalKind[] = ["publish", "pricing", "external_message", "spend"];
@@ -41,7 +44,10 @@ export class Control {
   private runs = new Map<string, ClaudeRun>();
   private ext = new Map<string, ExternalStatus>();
   private broken = new Set<string>();
-  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0 };
+  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null };
+  private grok: { capacity: Capacity; note: string; at: string } = { capacity: "green", note: "", at: "" };
+  private lastUsage = "";
+  private jobs = new Map<string, RunningJob>();
   private revision = 0;
   private bin: string | null = null;
   private login: boolean | null = null;
@@ -55,6 +61,7 @@ export class Control {
   constructor(readonly root: string, private cfg: ControlConfig, private host: ControlHost) {}
 
   get grokDir(): string { return path.join(this.cfg.driveSyncRoot || this.root, "grok-bridge"); }
+  private get usageFile(): string { return path.join(this.cfg.usageDir || this.root, "usage-state.json"); }
   private deptFile(floor: number): string { return path.join(this.root, "departments", floorId(floor), "tasks.json"); }
 
   async start(): Promise<void> {
@@ -62,6 +69,8 @@ export class Control {
     for (const d of ["claude-bridge", "local", "guardian"]) fs.mkdirSync(path.join(this.root, d), { recursive: true });
     fs.mkdirSync(path.join(this.grokDir, "outbox"), { recursive: true });
     this.memory = { ...this.memory, ...readJson<Partial<Memory>>(path.join(this.root, "kontoret-memory.json")) };
+    const u = readJson<Partial<UsageState>>(this.usageFile);
+    if (u && ["green", "yellow", "red"].includes(u.grokCapacity ?? "")) this.grok = { capacity: u.grokCapacity!, note: String(u.grokNote ?? ""), at: String(u.grokUpdatedAt ?? "") };
     this.revision = readJson<KontoretState>(path.join(this.root, "kontoret-state.json"))?.revision ?? 0;
     for (const f of ACTIVE_FLOORS) {
       for (const t of readJson<{ tasks: Task[] }>(this.deptFile(f))?.tasks ?? []) {
@@ -69,6 +78,7 @@ export class Control {
         t.runner ??= deskById(t.deskId)!.defaultRunner ?? "claude";
         // Nothing was running while the app was closed: pick the work up again
         if (t.runner === "claude" && (t.status === "running" || (t.status === "waiting_owner" && !t.unseen))) t.status = "queued";
+        if (t.job && t.status === "running") Object.assign(t, { status: "failed", summary: "Afbrudt, da Kontoret blev lukket", unseen: true });
         this.tasks.push(t);
       }
     }
@@ -86,19 +96,28 @@ export class Control {
     this.closing = true;
     if (this.timer) clearInterval(this.timer);
     for (const r of this.runs.values()) r.kill();
+    stopJobs();
     if (this.stateTimer) { clearTimeout(this.stateTimer); this.write(); }
   }
 
   /* ---------- what the window asks for ---------- */
 
-  create(deskId: string, prompt: string, runners: Runner[]): { ok: boolean; taskIds: string[]; error?: string } {
+  create(deskId: string, prompt: string, runners: Runner[], more: { urgent?: boolean; hold?: boolean; job?: string } = {}): { ok: boolean; taskIds: string[]; error?: string } {
     const desk = deskById(deskId), list = [...new Set(runners)].filter((r) => BRIDGES.includes(r)).slice(0, 2), text = prompt.trim().slice(0, 4000);
     if (!desk || desk.kind !== "project" || !list.length) return { ok: false, taskIds: [], error: "Ukendt bord" };
+    if (more.job) {
+      const job = jobsFor(this.workspace(desk)).find((j) => j.id === more.job);
+      if (!job) return { ok: false, taskIds: [], error: "Opgaven findes ikke her" };
+      if (this.tasks.some((t) => t.deskId === deskId && this.jobs.has(t.id))) return { ok: false, taskIds: [], error: "Pc'en er allerede i gang" };
+      const t = this.add(desk, "local_pc", text || job.label, null, { job: job.id });
+      this.save();
+      return { ok: true, taskIds: [t.id] };
+    }
     if (!text && !list.every((r) => r === "local_pc")) return { ok: false, taskIds: [], error: "Skriv en opgave" };
     const group = list.length > 1 ? `pg_${this.stamp()}_${deskId}` : null;
     // Writing to somebody again means their last answer has been read
     for (const t of this.tasks) if (t.deskId === deskId && t.unseen && t.status === "done" && list.includes(t.runner)) t.unseen = false;
-    const made = list.map((r) => this.add(desk, r, text, group));
+    const made = list.map((r) => this.add(desk, r, text, group, { urgent: more.urgent, hold: r === "grok" && more.hold }));
     if (list.includes("claude")) writeAtomic(path.join(this.root, "claude-bridge", deskId, "note.md"), text);
     this.save(); this.tick();
     return { ok: true, taskIds: made.map((t) => t.id) };
@@ -120,7 +139,7 @@ export class Control {
   cancel(taskId: string): { ok: boolean } {
     const t = this.find(taskId);
     if (!t || !OPEN.includes(t.status)) return { ok: false };
-    this.runs.get(taskId)?.stop();
+    this.runs.get(taskId)?.stop(); this.jobs.get(taskId)?.stop();
     this.patch(t, { status: "cancelled", summary: "Stoppet", unseen: false });
     if (t.runner === "grok") fs.rmSync(path.join(this.grokDir, "outbox", `${t.id}.json`), { force: true });
     return { ok: true };
@@ -129,7 +148,7 @@ export class Control {
   /** The owner has seen a delivery, or finished a job on this computer */
   seen(taskId: string): { ok: boolean } {
     const t = this.find(taskId);
-    if (!t || this.runs.has(taskId)) return { ok: false };
+    if (!t || this.runs.has(taskId) || this.jobs.has(taskId)) return { ok: false };
     if (t.runner === "local_pc" || t.status === "waiting_owner") this.patch(t, { status: "done", summary: "Færdig", unseen: false });
     else this.patch(t, { unseen: false });
     return { ok: true };
@@ -163,7 +182,7 @@ export class Control {
 
   detail(deskId: string): DeskDetail {
     const tasks = this.tasks.filter((t) => t.deskId === deskId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 12);
-    return { tasks, asks: Object.fromEntries(tasks.flatMap((t) => (this.asks.has(t.id) ? [[t.id, this.asks.get(t.id)!]] : []))), grokFiles: this.grokFiles(deskId) };
+    return { tasks, asks: Object.fromEntries(tasks.flatMap((t) => (this.asks.has(t.id) ? [[t.id, this.asks.get(t.id)!]] : []))), grokFiles: this.grokFiles(deskId), jobs: deskById(deskId)?.kind === "project" ? jobsFor(this.workspace(deskById(deskId)!)) : [] };
   }
 
   guardian(trigger: string): { findings: Finding[] } {
@@ -257,24 +276,73 @@ export class Control {
 
   /* ---------- the queue ---------- */
 
-  private add(desk: DeskDef, runner: Runner, prompt: string, group: string | null): Task {
+  private add(desk: DeskDef, runner: Runner, prompt: string, group: string | null, more: { urgent?: boolean; hold?: boolean; job?: string } = {}): Task {
     const base = `t_${this.stamp()}_${desk.id}`;
     let id = base; for (let i = 2; this.find(id); i++) id = `${base}_${i}`;
     const t: Task = {
       id, deskId: desk.id, runner, agent: "", workspacePath: this.workspace(desk), prompt, status: "queued", holdReason: null,
       grokEligible: GROK_WORK.test(prompt) && !NOT_GROK.test(prompt), routedFrom: null, parallelGroup: group, sessionId: null,
-      approval: this.approval(), resultFiles: [], summary: clamp(prompt || "Egen opgave"), createdBy: "owner", createdAt: now(), updatedAt: now(),
+      approval: this.approval(), resultFiles: [], summary: clamp(prompt || "Egen opgave"), createdBy: "owner", createdAt: now(), updatedAt: now(), ...(more.urgent ? { urgent: true } : {}), ...(more.job ? { job: more.job } : {}),
     };
-    this.tasks.push(t); this.assign(t, runner);
+    this.tasks.push(t); this.assign(t, runner, more.hold);
     return t;
   }
 
-  private assign(t: Task, runner: Runner): void {
+  private assign(t: Task, runner: Runner, hold = false): void {
     const desk = deskById(t.deskId)!;
     t.runner = runner; t.holdReason = null; t.unseen = false; t.updatedAt = now(); t.status = "queued";
     t.agent = runner === "claude" ? "Claude Code" : runner === "grok" ? desk.defaultAgent ?? "Grok Bot" : "Peter";
-    if (runner === "local_pc") { t.status = "waiting_owner"; void this.host.openPath(this.workspace(desk)); }
-    if (runner === "grok") void this.sendGrok(t, desk);
+    if (runner === "claude" && this.memory.cooldownSince) Object.assign(t, { status: "cooldown_hold", holdReason: "cooldown" });
+    if (runner !== "local_pc") delete t.job;
+    if (runner === "local_pc" && t.job) this.runLocal(t, desk);
+    else if (runner === "local_pc") { t.status = "waiting_owner"; void this.host.openPath(this.workspace(desk)); }
+    if (runner === "grok" && hold) t.holdReason = "grok";
+    else if (runner === "grok") void this.sendGrok(t, desk);
+  }
+
+  private runLocal(t: Task, desk: DeskDef): void {
+    t.status = "running";
+    this.jobs.set(t.id, runJob(this.workspace(desk), t.job!, {
+      onText: (x) => { if (t.status === "running") this.patch(t, { summary: clamp(x) }); },
+      onDone: (ok, text) => {
+        this.jobs.delete(t.id);
+        if (this.closing || t.status === "cancelled") return;
+        t.reply = text.slice(-6000);
+        this.patch(t, { status: ok ? "done" : "failed", unseen: true, summary: ok ? clamp(text.split("\n")[0].length < 60 && t.job === "vaerksted" ? text.split("\n")[0] : "Færdig uden fejl") : clamp(t.job === "vaerksted" ? text.split("\n")[0] : "Der var fejl") });
+        this.host.notify(desk.title, t.summary);
+      },
+    }));
+  }
+
+  /* ---------- what is left to use (spec v1.2) ---------- */
+
+  /** One click, set by the owner. Grok is never asked: every check would cost what it measures. */
+  setGrok(c: Capacity): { ok: boolean } {
+    if (!["green", "yellow", "red"].includes(c)) return { ok: false };
+    this.grok = { ...this.grok, capacity: c, at: now() };
+    if (c === "green") for (const t of this.tasks) if (t.holdReason === "grok" && t.status === "queued") { t.holdReason = null; void this.sendGrok(t, deskById(t.deskId)!); }
+    this.save();
+    return { ok: true };
+  }
+
+  /** The owner wants a waiting task now, whatever the traffic light says */
+  runNow(taskId: string): { ok: boolean } {
+    const t = this.find(taskId);
+    if (!t || !["queued", "cooldown_hold"].includes(t.status)) return { ok: false };
+    if (t.runner === "grok") { if (t.holdReason !== "grok") return { ok: false }; t.holdReason = null; void this.sendGrok(t, deskById(t.deskId)!); this.save(); return { ok: true }; }
+    this.tasks = [t, ...this.tasks.filter((x) => x !== t)]; // first in line
+    this.memory.retryAt = 0; t.status = "queued"; t.holdReason = null;
+    this.save(); this.tick();
+    return { ok: true };
+  }
+
+  private usage(): UsageState {
+    const m = this.memory, held = this.tasks.filter((t) => t.status === "cooldown_hold" || (t.status === "queued" && (t.runner === "claude" || t.holdReason === "grok")));
+    return {
+      grokCapacity: this.grok.capacity, grokNote: this.grok.note, grokUpdatedAt: this.grok.at,
+      claude: { status: m.cooldownSince ? "cooldown" : "ready", cooldownUntil: m.cooldownSince ? m.resetsAt ?? new Date(m.retryAt).toISOString() : null, runsToday: m.runDay === now().slice(0, 10) ? m.runs : 0, lastError: m.lastError },
+      queue: held.map((t) => ({ taskId: t.id, deskId: t.deskId, runner: t.runner, prompt: clamp(t.prompt, 90), reason: t.holdReason === "grok" ? "Grok er på rød" : t.status === "cooldown_hold" ? "Claude holder pause" : "Venter på tur" })),
+    };
   }
 
   private async sendGrok(t: Task, desk: DeskDef): Promise<void> {
@@ -333,10 +401,13 @@ export class Control {
       },
     });
     this.runs.set(t.id, run);
+    const day = now().slice(0, 10); if (this.memory.runDay !== day) Object.assign(this.memory, { runDay: day, runs: 0 });
+    this.memory.runs++; this.remember();
   }
 
   private finished(t: Task, desk: DeskDef, r: RunResult): void {
     if (r.sessionId && !r.lostSession) this.memory.sessions[t.deskId] = r.sessionId;
+    if (!r.ok && !r.stopped) this.memory.lastError = clamp(r.text, 200); else if (r.ok) this.memory.lastError = null;
     if (t.status === "cancelled") { /* the owner stopped it */ }
     else if (r.lostSession) { delete this.memory.sessions[t.deskId]; t.status = "queued"; }
     else if (r.cooldown) {
@@ -367,6 +438,7 @@ export class Control {
       claude: { installed: Boolean(this.bin), loggedIn: this.login, cooldown: cool, cooldownSince: this.memory.cooldownSince, resetsAt: this.memory.resetsAt, runningTaskIds: [...this.runs.keys()], queued: open("claude").filter((t) => t.status === "queued" || t.status === "cooldown_hold").length },
       grok: { transport: this.cfg.grokWebhookUrl ? "webhook" : "drive", webhookConfigured: Boolean(this.cfg.grokWebhookUrl), activeTasks: open("grok").length },
       localPc: { openTasks: open("local_pc").length },
+      usage: this.usage(),
       floors: FLOORS.map((f) => ({ ...f })), desks,
       approvals: this.tasks.filter((t) => t.status === "ready_approval").map((t) => ({ id: `apr_${t.id}`, taskId: t.id, deskId: t.deskId, floor: deskById(t.deskId)!.floor, kind: t.approval.kind ?? "publish", title: t.approval.title || t.summary, status: "pending" as const, createdAt: t.updatedAt })),
       guardian: { lastVisitAt: this.memory.lastVisitAt, briefPath: "guardian/audit-latest.md", openFindings: this.memory.findings },
@@ -462,6 +534,7 @@ export class Control {
     this.revision++;
     this.lastState = this.build();
     writeJson(path.join(this.root, "kontoret-state.json"), this.lastState);
+    const u = JSON.stringify(this.lastState.usage); if (u !== this.lastUsage) { this.lastUsage = u; writeJson(this.usageFile, this.lastState.usage); }
     this.host.emit(this.lastState);
   }
 }

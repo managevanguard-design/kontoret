@@ -33,7 +33,7 @@ export interface Task {
   workspacePath: string;
   prompt: string;
   status: TaskStatus;
-  holdReason: "cooldown" | null;
+  holdReason: "cooldown" | "grok" | null;
   grokEligible: boolean;
   routedFrom: Runner | null;
   parallelGroup: string | null;
@@ -45,6 +45,10 @@ export interface Task {
   reply?: string;
   /** A finished delivery the owner has not looked at yet */
   unseen?: boolean;
+  /** The owner marked it as urgent: only then may Claude's work be offered to Grok */
+  urgent?: boolean;
+  /** A command this computer runs itself, without any AI */
+  job?: string;
   createdBy: "owner" | Runner;
   createdAt: string;
   updatedAt: string;
@@ -79,6 +83,17 @@ export interface DeskView {
 
 export interface Finding { floor: number; deskId: string; code: string; text: string }
 
+export type Capacity = "green" | "yellow" | "red";
+/** usage-state.json: what is left to use. Nothing in it is ever fetched from Claude or Grok. */
+export interface UsageState {
+  grokCapacity: Capacity;
+  grokNote: string;
+  grokUpdatedAt: string;
+  claude: { status: "ready" | "cooldown"; cooldownUntil: string | null; runsToday: number; lastError: string | null };
+  queue: { taskId: string; deskId: string; runner: Runner; prompt: string; reason: string }[];
+}
+export interface LocalJob { id: string; label: string }
+
 export interface KontoretState {
   schemaVersion: string;
   revision: number;
@@ -90,6 +105,7 @@ export interface KontoretState {
   };
   grok: { transport: "webhook" | "drive"; webhookConfigured: boolean; activeTasks: number };
   localPc: { openTasks: number };
+  usage: UsageState;
   floors: { floor: number; id: string; label: string }[];
   desks: Record<string, DeskView>;
   approvals: { id: string; taskId: string; deskId: string; floor: number; kind: string; title: string; status: "pending"; createdAt: string }[];
@@ -97,7 +113,7 @@ export interface KontoretState {
 }
 
 /** What a desk card shows on top of the state file */
-export interface DeskDetail { tasks: Task[]; asks: Record<string, Ask>; grokFiles: string[] }
+export interface DeskDetail { tasks: Task[]; asks: Record<string, Ask>; grokFiles: string[]; jobs: LocalJob[] }
 
 const RANK: Record<Lamp, number> = { soft_white: 3, amber_pulse: 2, warm: 1, off: 0 };
 export const topLamp = (l: Lamp[]): Lamp => l.reduce<Lamp>((a, b) => (RANK[b] > RANK[a] ? b : a), "off");

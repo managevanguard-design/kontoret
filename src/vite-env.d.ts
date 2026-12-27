@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import type { Runner } from "./shared/registry";
-import type { DeskDetail, Finding, KontoretState } from "./shared/types";
+import type { Capacity, DeskDetail, Finding, KontoretState } from "./shared/types";
 
 export interface InboxCard { id: string; title: string; lines: string[]; createdAt: string }
 type Ok = Promise<{ ok: boolean; error?: string }>;
@@ -9,7 +9,9 @@ export interface KontoretNative {
   getState(): Promise<KontoretState>;
   onState(cb: (s: KontoretState) => void): () => void;
   deskDetail(deskId: string): Promise<DeskDetail>;
-  createTask(p: { deskId: string; prompt: string; runners: Runner[] }): Ok;
+  createTask(p: { deskId: string; prompt: string; runners: Runner[]; urgent?: boolean; hold?: boolean; job?: string }): Ok;
+  setGrok(c: Capacity): Ok;
+  runNow(taskId: string): Ok;
   reroute(p: { taskId: string; runner: Runner }): Ok;
   cancel(taskId: string): Ok;
   accept(taskId: string): Ok;

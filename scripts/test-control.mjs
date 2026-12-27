@@ -1,14 +1,16 @@
 // Tests the control layer without Electron, without network and without using Claude: npm test
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret-")), out = path.join(dir, "t.mjs");
-await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export * from "./electron/guardianAudit";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
-const { Control, parseReset, splitReply, audit, brief } = await import(pathToFileURL(out));
+await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export * from "./electron/guardianAudit";export * from "./src/shared/router";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
+process.env.NF_PANEL = "18770"; process.env.LOCALAPPDATA = dir;
+const { Control, parseReset, splitReply, audit, brief, route, heavyForGrok } = await import(pathToFileURL(out));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const now = new Date("2026-12-27T20:00:00");
@@ -19,7 +21,16 @@ const r = splitReply('Færdig.\n@@{"summary":"Ok","needs":"","approval":{"kind":
 assert.deepEqual([r.text, r.summary, r.approval.kind], ["Færdig.", "Ok", "pricing"]);
 assert.equal(splitReply('Tekst @@{"summary":').text, 'Tekst @@{"summary":');
 
-const root = path.join(dir, "ws"), opened = [], cfg = { grokWebhookUrl: "", grokWebhookSecret: "", claudeBin: "", claudeMaxTurns: 5, driveSyncRoot: "", autoHandoffToClaude: false, projectWorkspaces: {}, gamesRoot: "" };
+const via = (t, home = "claude", g = "green") => route(t, home, g).runner;
+assert.equal(via("Kør matematik igen"), "local_pc"); assert.equal(via("npm run build"), "local_pc");
+assert.equal(via("Ret fejlen i build"), "claude"); assert.equal(via("Gør animationen blødere", "grok"), "claude");
+assert.equal(via("Undersøg markedet"), "grok"); assert.equal(via("Undersøg markedet", "claude", "yellow"), "claude");
+assert.equal(via("Lav symboler til Malecón", "claude", "yellow"), "grok"); assert.equal(via(""), "claude");
+assert.equal(heavyForGrok("Ja, den er fin"), false); assert.equal(heavyForGrok("Lav en asset-pakke"), true);
+
+const root = path.join(dir, "ws"), opened = [], cfg = { grokWebhookUrl: "", grokWebhookSecret: "", claudeBin: "", claudeMaxTurns: 5, driveSyncRoot: "", autoHandoffToClaude: false, projectWorkspaces: {}, gamesRoot: path.join(dir, "produktion"), usageDir: "" };
+fs.mkdirSync(path.join(dir, "produktion/02_stormwatch"), { recursive: true }); fs.mkdirSync(path.join(dir, "produktion/VAERKSTED")); fs.mkdirSync(path.join(dir, "NightFerry"));
+fs.writeFileSync(path.join(dir, "produktion/VAERKSTED/studie.json"), JSON.stringify({ spil: [{ id: "pf_001", mappe: "../02_stormwatch" }] })); fs.writeFileSync(path.join(dir, "NightFerry/noegle.txt"), "abc");
 process.env.PATH = ""; process.env.HOME = process.env.USERPROFILE = dir; process.env.APPDATA = ""; // no Claude here: tasks stay in the queue
 const c = new Control(root, cfg, { emit() {}, openPath: async (p) => opened.push(p), notify() {} });
 await c.start();
@@ -51,6 +62,28 @@ c.seen(l.taskIds[0]); await wait(120); assert.equal(c.state().desks.nf_redline.l
 fs.writeFileSync(path.join(root, "departments/f1-night-ferry/inbox/grok/x.json"), JSON.stringify({ deskId: "nf_hyperdome", prompt: "Ny bane", runner: "claude" }));
 c.onFile("inbox", ""); await wait(120);
 assert.equal(c.detail("nf_hyperdome").tasks[0].status, "waiting_owner");
+
+// Traffic light and queue
+const usage = () => JSON.parse(fs.readFileSync(path.join(root, "usage-state.json")));
+c.setGrok("red"); const held = c.create("nf_redline", "Research om dueller", ["grok"], { hold: true }).taskIds[0]; await wait(120);
+assert.equal(usage().grokCapacity, "red"); assert.equal(usage().queue.find((q) => q.taskId === held).reason, "Grok er på rød");
+assert.equal(fs.existsSync(path.join(root, "grok-bridge/outbox", `${held}.json`)), false);
+c.setGrok("green"); await wait(120); assert.equal(fs.existsSync(path.join(root, "grok-bridge/outbox", `${held}.json`)), true);
+c.reroute(a.id, "local_pc"); assert.equal(opened.length, 2);
+
+// The workshop does the work on this computer
+let polls = 0, started = null;
+const shop = http.createServer((q, r) => {
+  let d = ""; q.on("data", (x) => (d += x)).on("end", () => {
+    if (q.method === "POST") { started = { key: q.headers["x-noegle"], ...JSON.parse(d) }; return r.end('{"ok":true}'); }
+    const run = started && ++polls < 2; r.end(JSON.stringify({ spil: [{ id: "pf_001", daarlige: [], naeste: { titel: "Lyt til lyden" } }], job: started ? { koerer: run, spil: "pf_001", nu: 0, trin: [{ navn: "Bygger", status: "nu", tekst: "" }] } : null }));
+  });
+}).listen(18770, "127.0.0.1");
+assert.deepEqual(c.detail("nf_stormwatch").jobs.map((j) => j.label), ["Kør det hele"]);
+assert.equal(c.create("nf_stormwatch", "", ["local_pc"], { job: "rm -rf" }).ok, false);
+c.create("nf_stormwatch", "", ["local_pc"], { job: "vaerksted" }); await wait(6500);
+assert.deepEqual(started, { key: "abc", spil: "pf_001", job: "alt" });
+assert.equal(c.detail("nf_stormwatch").tasks[0].summary, "Alt er grønt. Næste: Lyt til lyden"); shop.close();
 
 const old = [{ ...a, status: "waiting_owner", updatedAt: new Date(Date.now() - 80 * 3600e3).toISOString() }];
 assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] })).map((f) => f.code).join(), "DRIFT,BLOCKED");

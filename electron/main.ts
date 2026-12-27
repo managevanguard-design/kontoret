@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Runner } from "../src/shared/registry";
+import type { Capacity } from "../src/shared/types";
 import { claudeEnv, findClaude } from "./claudeRunner";
 import { Control, type ControlConfig } from "./control";
 import { inside, readJson } from "./files";
@@ -30,6 +31,7 @@ function readConfig(root: string): AppConfig {
     autoHandoffToClaude: raw.autoHandoffToClaude ?? false,
     projectWorkspaces: raw.projectWorkspaces ?? {},
     gamesRoot: raw.gamesRoot ?? "",
+    usageDir: app.isPackaged && !process.env.KONTORET_WORKSPACE ? app.getPath("userData") : root,
     jukeboxFolder: raw.jukeboxFolder || path.join(root, "jukebox"),
   };
 }
@@ -67,7 +69,9 @@ void app.whenReady().then(async () => {
 
   ipcMain.handle("kontoret:get-state", () => c.state());
   ipcMain.handle("kontoret:desk-detail", (_e, d) => c.detail(str(d)));
-  ipcMain.handle("kontoret:task-create", (_e, p) => c.create(str(p?.deskId), str(p?.prompt, 4000), (Array.isArray(p?.runners) ? p.runners : []) as Runner[]));
+  ipcMain.handle("kontoret:task-create", (_e, p) => c.create(str(p?.deskId), str(p?.prompt, 4000), (Array.isArray(p?.runners) ? p.runners : []) as Runner[], { urgent: p?.urgent === true, hold: p?.hold === true, job: str(p?.job, 60) || undefined }));
+  ipcMain.handle("kontoret:grok-capacity", (_e, v) => c.setGrok(str(v) as Capacity));
+  ipcMain.handle("kontoret:task-now", (_e, id) => c.runNow(str(id)));
   ipcMain.handle("kontoret:task-reroute", (_e, p) => c.reroute(str(p?.taskId), str(p?.runner) as Runner));
   ipcMain.handle("kontoret:task-cancel", (_e, id) => c.cancel(str(id)));
   ipcMain.handle("kontoret:task-accept", (_e, id) => c.accept(str(id)));

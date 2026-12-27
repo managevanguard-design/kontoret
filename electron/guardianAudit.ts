@@ -27,7 +27,7 @@ export function audit({ state, tasks, broken, now = Date.now() }: AuditInput): F
   for (const t of tasks) {
     const n = name(t.deskId), a = age(t);
     if (t.status === "running" && a > 2 * H) add(t.deskId, "STALLED", `${n} har stået stille i ${span(a)}.`);
-    if (t.status === "queued" && a > 24 * H) add(t.deskId, "STALLED", `${n} har ligget i kø i ${span(a)}.`);
+    if (t.status === "queued" && t.holdReason !== "grok" && a > 24 * H) add(t.deskId, "STALLED", `${n} har ligget i kø i ${span(a)}.`);
     if (t.status === "cooldown_hold" && state.claude.resetsAt && now > Date.parse(state.claude.resetsAt) + H / 2) add(t.deskId, "STALLED", `${n} burde være startet igen.`);
     if (t.status === "waiting_owner" && a > 48 * H) add(t.deskId, "BLOCKED", `${n} har ventet på dig i ${span(a)}.`);
     if (t.status === "ready_approval" && a > 72 * H) add(t.deskId, "BLOCKED", `${n} mangler din godkendelse på ${span(a)}.`);

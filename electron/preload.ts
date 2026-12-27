@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("kontoret", {
   decide: call("approval-decide"),
   handoff: call("handoff"),
   openFolder: call("open-desk-folder"),
+  setGrok: call("grok-capacity"),
+  runNow: call("task-now"),
   audit: call("guardian-audit"),
   claudeSetup: call("claude-setup"),
   claudeRecheck: call("claude-recheck"),

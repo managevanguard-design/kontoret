@@ -7,6 +7,9 @@ export interface DeskRig {
   bulb: THREE.Mesh | null;
   spot: THREE.SpotLight;
   glow: THREE.PointLight;
+  bounce: THREE.PointLight;
+  bounceOn: number;
+  haze: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   screens: DeskScreens;
 }
 export interface FloorBuild {

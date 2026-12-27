@@ -45,10 +45,20 @@ Spilmapper findes selv i `Downloads/pf-studio/pf-studio/produktion`. Ellers sæt
 | `src/floors/`, `src/props/` | De to rum og deres møbler |
 | `src/ui/` | Panelet og skærmene på bordene |
 
-## Møbler fra Grok
+## Forbrug (kontrollag v1.2)
 
-Læg de 13 filer fra Issue #2 i `public/assets/models/` med deres egne navne. Hver fil har allerede sin plads i rummene og dukker op ved næste start.
-En skærm til et bord hedder `public/assets/screens/screen_<spil>.png`.
+- **Gratis først:** mens du skriver, vælger kortet Lokal PC, Claude eller Grok efter ordene i opgaven (`src/shared/router.ts`). Et klik på en anden pille vinder altid.
+- **Lokal PC** kan køre spillets egne `npm`-scripts og værkstedets "Kør det hele" uden AI.
+- **Trafiklys:** klik på Grok i Overblik (M). Gul sparer på Grok. Rød spørger før tunge opgaver. Grok bliver aldrig spurgt om sin kvote.
+- **Claude-pause** ses i svaret fra Claude Code. Opgaver går i kø og flyttes kun til Grok, hvis du beder om det.
+- Alt ligger i `%APPDATA%/Kontoret/usage-state.json`.
+
+## Møbler, teksturer og lys
+
+- Modellerne i `public/assets/models/` hedder det samme som i Groks pakker, men er komprimeret (1K WebP, planter og bøger med færre trekanter). Nye filer: `npx @gltf-transform/cli resize`, `webp` og eventuelt `simplify`.
+- Teksturerne er 2K WebP i `public/assets/materials/`. Natspejlingen er `public/assets/hdri/shanghai_bund_2k.hdr`.
+- Af de 5 valgfrie modeller bruges den buede jukebox og kruset. Alt er CC0 eller lavet til Kontoret.
+- `?shot=floor0&cam=x,y,z,tx,ty,tz` tager et billede fra et bestemt sted.
 
 ## Afvigelser fra specifikation v1.1
 

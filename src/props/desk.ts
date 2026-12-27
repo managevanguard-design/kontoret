@@ -38,7 +38,7 @@ export function createWorkstation(mats: MaterialLibrary): THREE.Group {
   return g;
 }
 
-const screenMaterial = () => new THREE.MeshStandardMaterial({ color: 0x050608, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.3, metalness: 0 });
+const screenMaterial = () => new THREE.MeshStandardMaterial({ color: 0x050608, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.85, metalness: 0 });
 
 let keyTex: THREE.CanvasTexture | null = null;
 function keyTexture(): THREE.CanvasTexture {

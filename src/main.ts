@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { JukeboxPlayer } from "./audio/jukebox";
 import { visitDue } from "./bridge/guardianAngels";
+import { nightEnvironment } from "./engine/environment";
 import { loadMaterials } from "./engine/materials";
 import { createPostFx, type PostFx } from "./engine/postfx";
 import { buildFloor0 } from "./floors/floor0";
@@ -15,7 +15,9 @@ import type { Finding, KontoretState, Lamp } from "./shared/types";
 import { Hud, claudeLine, readTracks } from "./ui/hud";
 import { MasterScreen } from "./ui/screens";
 
-const shot = new URLSearchParams(location.search).get("shot");
+const query = new URLSearchParams(location.search), shot = query.get("shot");
+/** ?shot=floor0&cam=x,y,z,tx,ty,tz photographs a corner */
+const cam = query.get("cam")?.split(",").map(Number);
 const canvas = document.getElementById("scene") as HTMLCanvasElement;
 const errors: string[] = (window.__KONTORET_ERRORS__ = []);
 window.addEventListener("error", (e) => errors.push(String(e.message)));
@@ -25,17 +27,16 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.45;
+renderer.toneMappingExposure = 1;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false; // nothing that casts a shadow moves
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x07090c);
-const env = new THREE.PMREMGenerator(renderer);
-scene.environment = env.fromScene(new RoomEnvironment(), 0.04).texture; // only a hint of reflection in brass and leather
-scene.environmentIntensity = 0.07;
-env.dispose();
-scene.add(new THREE.HemisphereLight(0x2c2a2a, 0x14100c, 0.12));
+scene.environmentIntensity = 0.3;
+scene.add(new THREE.AmbientLight(0x1a1e26, 0.04));
+scene.add(new THREE.HemisphereLight(0x1e2430, 0x0b0d10, 0.06));
 
 const camera = new THREE.PerspectiveCamera(66, window.innerWidth / window.innerHeight, 0.06, 80);
 const player = new FirstPerson(camera, canvas);
@@ -52,8 +53,11 @@ let cursor = -1, moving = false, aim: THREE.Object3D | null = null, aimAt = 0;
 const hud = new Hud(document.getElementById("hud") as HTMLElement, { onDesk: goToDesk, onFloor: (f) => void ride(f), onAudit: () => guardian("knap"), onClose: () => { if (!shot) player.lock(); } }, jukebox);
 
 async function boot(): Promise<void> {
-  const mats = await loadMaterials("./assets");
+  const [mats, env] = await Promise.all([loadMaterials("./assets"), nightEnvironment(renderer)]);
+  scene.environment = env;
+  scene.environmentRotation.y = Math.PI; // the skyline belongs behind the windows, not behind the concrete wall
   floors = [await buildFloor0(mats), await buildFloor1(mats)];
+  for (const b of floors) b.group.traverse((o) => { if ((o as THREE.Light).isLight) (o as THREE.Light).intensity *= 1.45; }); // the lamps make up for the darker exposure
   scene.add(floors[0].group, floors[1].group);
   if (floors[0].masterScreen) master = new MasterScreen(floors[0].masterScreen);
   postfx = createPostFx(renderer, scene, camera);
@@ -73,7 +77,7 @@ async function boot(): Promise<void> {
 function demo(): void {
   const lamps = { nf_hyperdome: "warm", nf_malecon: "amber_pulse", nf_stormwatch: "warm", nf_redline: "warm" } as Record<string, "warm" | "amber_pulse" | undefined>;
   const desks = Object.fromEntries((floors?.[1].desks ?? []).map(({ deskId }) => { const lamp: Lamp = lamps[deskId] ?? "off"; return [deskId, { id: deskId, title: deskById(deskId)!.title, kind: "project", floor: 1, lamp, badge: lamp === "off" ? "Ledig" : lamp === "warm" ? "Arbejder" : "Venter dig", summary: "", state: lamp === "off" ? "paused" : lamp === "warm" ? "working" : "waiting" }]; }));
-  apply({ desks, approvals: [], claude: { installed: true, loggedIn: true, cooldown: false, runningTaskIds: [], queued: 0 } } as unknown as KontoretState);
+  apply({ desks, approvals: [], usage: { grokCapacity: "green", queue: [] }, localPc: { openTasks: 0 }, claude: { installed: true, loggedIn: true, cooldown: false, runningTaskIds: [], queued: 0 } } as unknown as KontoretState);
 }
 
 function apply(s: KontoretState): void {
@@ -87,8 +91,10 @@ function enter(f: 0 | 1): void {
   if (!floors) return;
   floor = f;
   floors.forEach((b, i) => { b.group.visible = i === f; });
+  renderer.shadowMap.needsUpdate = true;
   const b = floors[f];
   camera.position.copy(shot ? b.shot.from : b.spawn); camera.lookAt(shot ? b.shot.to : b.lookAt);
+  if (cam?.length === 6) { camera.position.set(cam[0], cam[1], cam[2]); camera.lookAt(cam[3], cam[4], cam[5]); }
   player.enabled = !shot; player.setRoom(b.bounds, b.colliders); hud.setFloor(f);
 }
 

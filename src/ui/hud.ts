@@ -1,6 +1,7 @@
 import type { JukeboxPlayer } from "../audio/jukebox";
 import { FLOORS, deskById, type Runner } from "../shared/registry";
-import type { Ask, DeskDetail, DeskView, Finding, KontoretState, Lamp, Task } from "../shared/types";
+import { heavyForGrok, route } from "../shared/router";
+import type { Ask, Capacity, DeskDetail, DeskView, Finding, KontoretState, Lamp, Task } from "../shared/types";
 import type { KontoretNative } from "../vite-env";
 
 type Pill = Runner | "both";
@@ -28,7 +29,7 @@ export interface HudHandlers { onDesk: (deskId: string) => void; onFloor: (floor
 export class Hud {
   private hint: HTMLElement; private where: HTMLElement; private lock: HTMLElement; private panel: HTMLElement;
   private kind: "desk" | "overview" | "juke" | "lift" | null = null;
-  private deskId = ""; private pill: Pill = "claude"; private draft = new Map<string, string>(); private opened = new Set<string>();
+  private deskId = ""; private pill: Pill = "claude"; private chosen = false; private urgent = false; private asking: string | null = null; private tab: "desks" | "queue" = "desks"; private draft = new Map<string, string>(); private opened = new Set<string>();
   private state: KontoretState | null = null; private findings: Finding[] | null = null; private drawn = 0;
 
   constructor(readonly root: HTMLElement, private h: HudHandlers, private jukebox: JukeboxPlayer) {
@@ -66,7 +67,7 @@ export class Hud {
   showDesk(deskId: string): void {
     const d = deskById(deskId); if (!d) return;
     if (d.kind !== "project") return this.showOverview();
-    this.deskId = deskId; this.pill = d.defaultRunner ?? "claude"; this.opened.clear(); this.show("desk"); void this.drawDesk(true);
+    this.deskId = deskId; this.chosen = this.urgent = false; this.asking = null; this.pill = route(this.draft.get(deskId) ?? "", d.defaultRunner ?? "claude", this.state?.usage?.grokCapacity ?? "green").runner; this.opened.clear(); this.show("desk"); void this.drawDesk(true);
   }
 
   private async drawDesk(focus = false): Promise<void> {
@@ -74,23 +75,37 @@ export class Hud {
     if (!api || !d) { const def = deskById(id)!; return this.fill(this.head(def.title), el("p", "sub", "Åbn Kontoret som app for at give opgaver.")); }
     const more = await api.deskDetail(id); if (this.kind !== "desk" || this.deskId !== id || n !== this.drawn) return;
     const input = el("textarea"); input.placeholder = "Hvad skal der ske?"; input.rows = 2; input.maxLength = 4000; input.value = this.draft.get(id) ?? "";
-    input.setAttribute("aria-label", "Opgave"); input.oninput = () => this.draft.set(id, input.value);
-    const error = el("p", "error");
-    const send = async () => {
-      const r = await api.createTask({ deskId: id, prompt: input.value, runners: this.pill === "both" ? ["claude", "grok"] : [this.pill] });
-      if (r.ok) { this.draft.delete(id); input.value = ""; } else error.textContent = r.error ?? "Det gik ikke";
+    const grok = this.state!.usage.grokCapacity, cool = this.state!.claude.cooldown, home = d.defaultRunner ?? "claude";
+    const why = el("p", "sub why");
+    const pills = el("div", "pills", ...PILLS.map(([p, t]) => { const b = btn(t, () => { this.pill = p; this.chosen = true; void this.drawDesk(); }); b.dataset.p = p; if (p !== "both") b.prepend(dot(d.runners[p].lamp)); return b; }));
+    // The free or cheapest helper is chosen while you write, until you choose yourself
+    const suggest = () => {
+      const r = route(input.value, home, grok); if (!this.chosen) this.pill = r.runner;
+      for (const b of pills.children as HTMLCollectionOf<HTMLElement>) { b.classList.toggle("on", b.dataset.p === this.pill); b.setAttribute("aria-pressed", String(b.dataset.p === this.pill)); }
+      why.textContent = !this.chosen && r.why ? r.why : (this.pill === "claude" || this.pill === "both") && cool ? "I kø, til Claude er tilbage" : "";
+      sendB.textContent = this.pill === "local_pc" ? "Åbn mappe" : this.pill === "claude" && cool ? "Sæt i kø" : "Send";
     };
+    input.setAttribute("aria-label", "Opgave"); input.oninput = () => { this.draft.set(id, input.value); const was = this.pill; suggest(); if (was !== this.pill && (was === "local_pc" || this.pill === "local_pc")) void this.drawDesk(); };
+    const error = el("p", "error");
+    const send = async (more: { hold?: boolean; job?: string; sure?: boolean; as?: Pill } = {}) => {
+      const to = more.as ?? this.pill, usesGrok = to === "grok" || to === "both";
+      if (usesGrok && grok === "red" && !more.sure && !more.hold && input.value.trim() && heavyForGrok(input.value)) { this.asking = id; return void this.drawDesk(); }
+      const r = await api.createTask({ deskId: id, prompt: input.value, runners: more.job ? ["local_pc"] : to === "both" ? ["claude", "grok"] : [to], urgent: this.urgent, hold: more.hold, job: more.job });
+      if (r.ok) { this.draft.delete(id); input.value = ""; this.chosen = this.urgent = false; this.asking = null; void this.drawDesk(); } else error.textContent = r.error ?? "Det gik ikke";
+    };
+    const sendB = btn("Send", () => send(), "main");
     input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } };
-    const pills = el("div", "pills", ...PILLS.map(([p, t]) => {
-      const b = btn(t, () => { this.pill = p; void this.drawDesk(); }, p === this.pill ? "on" : ""); b.setAttribute("aria-pressed", String(p === this.pill));
-      if (p !== "both") b.prepend(dot(d.runners[p].lamp)); return b;
-    }));
+    suggest();
+    const red = this.asking === id ? el("div", "note", "Grok er på rød.", row(btn("Sæt i kø", () => send({ hold: true }), "main"), btn("Send til Claude", () => send({ as: "claude" })), btn("Kør alligevel", () => send({ sure: true }), "quiet"))) : null;
+    const jobs = this.pill === "local_pc" && more.jobs.length ? row(...more.jobs.map((j) => btn(j.label, () => send({ job: j.id })))) : null;
+    const rush = el("input"); rush.type = "checkbox"; rush.checked = this.urgent; rush.onchange = () => { this.urgent = rush.checked; };
+    const hurry = this.pill === "claude" && cool ? el("label", "check", rush, "Haster") : null;
     const live = more.tasks.filter((t) => !["done", "cancelled", "failed"].includes(t.status) || t.unseen), last = live.length ? null : more.tasks.find((t) => t.reply);
     const setup = (this.pill === "claude" || this.pill === "both") && this.setup();
     this.fill(this.head(d.title, el("span", `badge ${d.lamp}`, dot(d.lamp), d.badge)),
       ...live.map((t) => this.task(t, more, api)), ...(last ? [this.task(last, more, api)] : []),
-      pills, ...(setup ? [setup] : []), input, error,
-      row(btn(this.pill === "local_pc" ? "Åbn mappe" : "Send", send, "main"), btn("Åbn filer", () => api.openFolder(id)), more.grokFiles.length > 0 && btn("Til Claude", () => api.handoff(id))));
+      pills, ...(setup ? [setup] : []), input, why, error, ...(red ? [red] : []), ...(jobs ? [jobs] : []), ...(hurry ? [hurry] : []),
+      row(sendB, btn("Åbn filer", () => api.openFolder(id)), more.grokFiles.length > 0 && btn("Til Claude", () => api.handoff(id))));
     if (focus) this.panel.querySelector("textarea")?.focus();
   }
 
@@ -109,11 +124,11 @@ export class Hud {
       else acts.push(btn("Ja", () => say({ yes: true }), "main"), Boolean(a.canAlways) && btn("Ja, altid", () => say({ yes: true, always: true })), btn("Nej", () => say({ yes: false })));
     } else if (t.status === "ready_approval") { title = t.approval.title || t.summary; acts.push(btn("Godkend", () => api.decide({ taskId: t.id, decision: "approved" }), "main"), btn("Afvis", () => api.decide({ taskId: t.id, decision: "rejected" }))); }
     else if (t.createdBy !== "owner" && t.status === "waiting_owner") { body.push(el("p", "sub", t.prompt)); acts.push(btn("Start", () => api.accept(t.id), "main"), btn("Nej tak", () => api.seen(t.id))); }
-    else if (t.runner === "local_pc" && t.status === "waiting_owner") acts.push(btn("Færdig", () => api.seen(t.id), "main"));
-    else if (t.status === "failed") acts.push(btn("Prøv igen", () => api.reroute({ taskId: t.id, runner: t.runner }), "main"), btn("Fjern", () => api.seen(t.id)));
+    else if (t.runner === "local_pc" && !t.job && t.status === "waiting_owner") acts.push(btn("Færdig", () => api.seen(t.id), "main"));
+    else if (t.status === "failed") acts.push(t.job ? btn("Ret med Claude", () => api.createTask({ deskId: t.deskId, prompt: `Ret det, der fejler:\n${(t.reply ?? "").slice(-1500)}`, runners: ["claude"] }).then(() => api.seen(t.id)), "main") : btn("Prøv igen", () => api.reroute({ taskId: t.id, runner: t.runner }), "main"), btn("Fjern", () => api.seen(t.id)));
     else if (t.unseen) acts.push(btn("Set", () => api.seen(t.id), "main"));
     else if (["running", "queued", "cooldown_hold"].includes(t.status)) {
-      if (t.status === "cooldown_hold" && t.grokEligible) acts.push(btn("Send til Grok", () => api.reroute({ taskId: t.id, runner: "grok" }), "main"));
+      if (t.status === "cooldown_hold" && t.urgent && this.state?.usage.grokCapacity === "green") acts.push(btn("Send til Grok", () => api.reroute({ taskId: t.id, runner: "grok" }), "main"));
       acts.push(btn("Stop", () => api.cancel(t.id), "quiet"));
     }
     if (t.reply && !a && t.reply !== t.summary) {
@@ -130,7 +145,14 @@ export class Hud {
     const rank: Record<Lamp, number> = { soft_white: 0, amber_pulse: 1, warm: 2, off: 3 }, setup = this.setup();
     const desks = Object.values(s.desks).filter((d) => d.kind === "project").sort((a, b) => rank[a.lamp] - rank[b.lamp]);
     const item = (d: DeskView) => { const b = el("button", "desk", dot(d.lamp), el("b", "", d.title), el("span", "", d.lamp === "off" ? "Ledig" : d.summary || d.badge)); b.onclick = () => { this.close(); this.h.onDesk(d.id); }; return b; };
-    this.fill(this.head("Overblik"), el("p", "sub", claudeLine(s)), ...(setup ? [setup] : []),
+    const g = s.usage.grokCapacity, NEXT: Record<Capacity, Capacity> = { green: "yellow", yellow: "red", red: "green" }, NAME = { green: "Grøn", yellow: "Gul", red: "Rød" };
+    const light = btn(`Grok: ${NAME[g]}`, () => api.setGrok(NEXT[g]), "chip"); light.prepend(el("i", `dot g-${g}`)); light.title = "Klik for at skifte";
+    const chip = (t: string, l: Lamp) => el("span", "chip", dot(l), t);
+    const chips = el("div", "chips", chip(s.localPc.openTasks ? "Lokal: I gang" : "Lokal: Klar", "warm"), chip(claudeLine(s).replace("Claude ", "Claude: ").split(" · ")[0].replace(/: (.)/, (_m, c: string) => `: ${c.toUpperCase()}`), s.claude.cooldown || !s.claude.installed || s.claude.loggedIn === false ? "amber_pulse" : "warm"), light);
+    const q = s.usage.queue, tabs = el("div", "pills two", ...([["desks", "Borde"], ["queue", q.length ? `Kø (${q.length})` : "Kø"]] as const).map(([k, t]) => btn(t, () => { this.tab = k; this.drawOverview(); }, this.tab === k ? "on" : "")));
+    if (this.tab === "queue") return this.fill(this.head("Overblik"), chips, tabs, ...(q.length ? q.map((t) => el("article", "task", el("div", "who", `${deskById(t.deskId)?.title ?? ""} · ${WHO[t.runner]}`), el("p", "", t.prompt), el("p", "sub", t.reason),
+      row(btn("Kør nu", () => api.runNow(t.taskId), "main"), btn(t.runner === "claude" ? "Skift til Grok" : "Skift til Claude", () => api.reroute({ taskId: t.taskId, runner: t.runner === "claude" ? "grok" : "claude" })), btn("Slet", () => api.cancel(t.taskId), "quiet")))) : [el("p", "sub", "Køen er tom.")]));
+    this.fill(this.head("Overblik"), chips, tabs, ...(setup ? [setup] : []),
       ...s.approvals.map((a) => el("article", "task", el("div", "who", deskById(a.deskId)?.title ?? ""), el("p", "", a.title), row(btn("Godkend", () => api.decide({ taskId: a.taskId, decision: "approved" }), "main"), btn("Afvis", () => api.decide({ taskId: a.taskId, decision: "rejected" }))))),
       el("div", "list", ...desks.map(item)),
       ...(this.findings ? [el("div", "note", ...(this.findings.length ? this.findings.map((f) => el("p", "", f.text)) : [el("p", "", "Alt i orden.")]))] : []),

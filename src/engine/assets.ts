@@ -25,9 +25,11 @@ export const SLOTS = {
   chesterfield: ["sofa_02"],
   desk: ["desk", "desk_night_ferry"],
   desk_chair: ["desk_chair"],
-  desk_lamp: ["desk_lamp", "lamp_architect_desk"],
+  desk_lamp: ["desk_lamp", "desk_lamp_arm_01", "lamp_architect_desk"],
   lantern: ["lantern", "lamp_washi_lantern"],
-  jukebox: ["jukebox", "jukebox_lobby"],
+  jukebox: ["jukebox_lobby_arched", "jukebox", "jukebox_lobby"],
+  mug: ["coffee_mug_dark_ceramic"],
+  arm_lamp: ["desk_lamp_arm_01"],
   arcade: ["arcade", "arcade_night_ferry"],
 } as const;
 export type Slot = keyof typeof SLOTS;
@@ -45,6 +47,15 @@ export async function loadTexture(path: string, srgb = true): Promise<THREE.Text
   return tex;
 }
 
+/** Small corrections, so the pack belongs in this room */
+function tune(m: THREE.MeshStandardMaterial): void {
+  m.envMapIntensity = 0.5;
+  if (m.name === "desk_lamp_arm_01") { m.map = null; m.color.setHex(0x17181b); m.metalness = 0.6; m.roughness = 0.4; m.metalnessMap = m.roughnessMap = null; } // orange in the pack
+  if (/_light$|globe$/.test(m.name)) { m.emissive.setHex(0xffb86b); m.emissiveIntensity = 2.2; }
+  if (m.name === "industrial_pipe_lamp" || m.name === "industrial_pipe_lamp_glass") m.emissiveIntensity = 1.4;
+  if (/leaves|plant_04|book|side_table|coffee_table|legs/.test(m.name)) m.color.multiplyScalar(0.8);
+}
+
 function fileFor(slot: Slot): string | null {
   for (const n of SLOTS[slot]) {
     const f = `${n}.glb`, size = __MODELS__[f];
@@ -60,7 +71,7 @@ export async function loadSlot(slot: Slot): Promise<THREE.Group | null> {
   if (!cache.has(file)) {
     cache.set(file, gltfLoader.loadAsync(assetUrl(`models/${file}`)).then((g) => {
       const root = g.scene;
-      root.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.castShadow = m.receiveShadow = true; for (const x of [m.material].flat() as THREE.MeshStandardMaterial[]) tune(x); } });
       return root;
     }).catch((e) => { console.warn(`Modellen ${file} kunne ikke indlæses`, e); return null; }));
   }

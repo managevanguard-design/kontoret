@@ -24,6 +24,8 @@ function canvas(): [HTMLCanvasElement, THREE.CanvasTexture] {
 /** Left screen: what the desk is doing. Right screen: the game's own picture, once Grok has delivered one. */
 export class DeskScreens {
   private c: HTMLCanvasElement; private tex: THREE.CanvasTexture; private last = "";
+  /** How bright the game picture shines while the desk is in use */
+  artPower = 1.35;
   constructor(private main: THREE.Mesh, private side: THREE.Mesh, private art: THREE.Texture | null) { [this.c, this.tex] = canvas(); }
   setArt(t: THREE.Texture): void { this.art = t; this.last = ""; }
   draw(d: DeskView): void {
@@ -33,8 +35,8 @@ export class DeskScreens {
     x.fillStyle = LAMP_COLOR[d.lamp]; x.beginPath(); x.arc(76, 204, 18, 0, 7); x.fill(); x.font = `600 48px ${FONT}`; x.fillText(d.badge, 112, 172);
     x.fillStyle = "#b9ae9f"; x.font = `400 44px ${FONT}`; wrap(x, d.summary, 56, 284, 784, 58, 3);
     this.tex.needsUpdate = true;
-    show(this.main, this.tex, d.lamp === "off" ? 0.1 : 0.62);
-    if (this.art) show(this.side, this.art, d.lamp === "off" ? 0.08 : 0.6); else (this.side.material as THREE.MeshStandardMaterial).emissiveIntensity = 0;
+    show(this.main, this.tex, d.lamp === "off" ? 0.14 : 0.95);
+    if (this.art) show(this.side, this.art, d.lamp === "off" ? 0.12 : this.artPower); else (this.side.material as THREE.MeshStandardMaterial).emissiveIntensity = 0;
   }
 }
 
@@ -46,6 +48,6 @@ export class MasterScreen {
     const x = this.c.getContext("2d")!; x.fillStyle = "#0c0f13"; x.fillRect(0, 0, 896, 504); x.textBaseline = "top";
     x.fillStyle = wait ? LAMP_COLOR.amber_pulse : "#e8e0d4"; x.font = `600 190px ${FONT}`; x.fillText(String(wait), 56, 24); x.fillStyle = "#e8e0d4"; x.font = `600 56px ${FONT}`; x.fillText("venter på dig", 56, 238);
     x.fillStyle = "#b9ae9f"; x.font = `400 46px ${FONT}`; x.fillText(`${work} arbejder`, 56, 340); x.fillText(claude, 56, 404, 784);
-    this.tex.needsUpdate = true; show(this.m, this.tex, 0.62);
+    this.tex.needsUpdate = true; show(this.m, this.tex, 0.95);
   }
 }

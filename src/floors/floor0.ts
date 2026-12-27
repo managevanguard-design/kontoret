@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
 import { box, mesh, roundedBox, tiledBox } from "../engine/geometry";
+import { lightCone } from "../engine/environment";
 import { furnish, loadSlot, loadTexture, resolveSlot } from "../engine/assets";
 import { createJukebox } from "../props/jukebox";
 import { createCoffeeTable, createRoundSofa } from "../props/sofa";
@@ -35,16 +36,16 @@ export async function buildFloor0(mats: MaterialLibrary): Promise<FloorBuild> {
   slab(4.5, 0.2, 0.2, mats.steel, -5.1, 2.76, B + 0.18);
 
   // Cove light along the foot of the bay and across its threshold
-  const cove = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffc98a, emissiveIntensity: 1.7 });
+  const cove = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffb070, emissiveIntensity: 3 });
   const strip = (w: number, d: number, x: number, z: number) => { const s = put(box(w, 0.018, d, cove), x, 0.012, z); s.castShadow = false; };
   strip(0.03, 4.3, -W / 2 + 0.16, -3.2); strip(0.03, 4.0, -1.9, -3.4); strip(5.4, 0.03, -5.1, -0.42);
   strip(6.2, 0.03, 2.05, B + 0.2); strip(0.03, 8.0, W / 2 - 0.2, -1.2);
   const top = put(box(8.6, 0.02, 0.03, cove), 3.6, H - 0.09, B + 0.2); top.castShadow = false;
 
   // Walnut lounge walls in tall panels with shadow gaps
-  const panel = (w: number, x: number, z: number, ry: number) => put(box(w - 0.018, H, 0.06, mats.walnut), x, H / 2, z, ry);
+  const panel = (w: number, x: number, z: number, ry: number) => put(tiledBox(w - 0.018, H, 0.06, mats.walnutWall, 1.9, x + z), x, H / 2, z, ry);
   for (let i = 0; i < 5; i++) panel(1.12, -0.98 + i * 1.12, B + 0.14, 0);
-  panel(1.0, 7.42, B + 0.14, 0); slab(2.4, H - 2.62, 0.06, mats.walnut, 5.76, H - (H - 2.62) / 2, B + 0.14);
+  panel(1.0, 7.42, B + 0.14, 0); slab(2.4, H - 2.72, 0.06, mats.walnut, 5.76, H - (H - 2.72) / 2, B + 0.14);
   for (let i = 0; i < 6; i++) panel(1.25, W / 2 - 0.14, -4.72 + i * 1.25, Math.PI / 2);
   slab(W / 2 + 1.5, 0.05, 6, new THREE.MeshStandardMaterial({ color: 0x0d0c0b, roughness: 0.95 }), 3.25, H - 0.03, -2.4);
 
@@ -57,15 +58,16 @@ export async function buildFloor0(mats: MaterialLibrary): Promise<FloorBuild> {
 
   // Lounge island below the lantern
   const S = { x: 2.7, z: -0.7 };
-  const rug = mesh(new THREE.CircleGeometry(2.1, 72), new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 1 }), { cast: false }); rug.rotation.x = -Math.PI / 2; rug.position.set(S.x, 0.006, S.z); group.add(rug);
+  const rug = mesh(new THREE.CircleGeometry(2.1, 72), mats.rug, { cast: false }); rug.rotation.x = -Math.PI / 2; rug.position.set(S.x, 0.006, S.z); group.add(rug);
   put(await resolveSlot("sofa", () => createRoundSofa(mats)), S.x, 0, S.z);
   put(await resolveSlot("lantern", () => createWashiLantern(mats, H - 2.42 - 0.35)), S.x, 2.42, S.z);
+  const haze = lightCone(0.28, 1.4, 2.0, 0.08); haze.position.set(S.x, 2.14, S.z); group.add(haze);
   const colliders: FloorBuild["colliders"] = [[S.x - 1.2, S.x + 1.2, S.z - 1.2, S.z + 1.2], [-2.4, -1.5, -5.5, -0.35], [-0.2, 0.9, B, B + 0.95]];
   const table = await loadSlot("coffee_table"); // a drawn one until the pack is in
   if (!table) { put(createCoffeeTable(mats), 5.0, 0, 0.35); colliders.push([4.55, 5.45, -0.1, 0.8]); }
   await furnish(group, [
     ["coffee_table", 5.0, 0, 0.45, 0, 0.6], ["lounge_chair", 6.6, 0, -0.5, -1.35, 0.5], ["ottoman", 5.2, 0, -1.5, 0.3, 0.4], ["side_table", 7.35, 0, -1.7, -Math.PI / 2, 0.3],
-    ["books", 7.35, 0.551, -1.7, -Math.PI / 2, 0], ["floor_plant", 7.3, 0, -4.5, 0.6, 0.32], ["floor_plant", -1.05, 0, -4.6, 2.1, 0.32],
+    ["books", 7.35, 0.551, -1.7, Math.PI / 2, 0], ["floor_plant", 7.3, 0, -4.5, 0.6, 0.32], ["floor_plant", -1.05, 0, -4.6, 2.1, 0.32],
     ["chesterfield", 1.6, 0, 4.65, Math.PI, 0.9], ["side_table", 3.0, 0, 4.85, Math.PI, 0.3], ["boombox", 3.0, 0.551, 4.85, Math.PI, 0], ["globe_lamp", 3.0, H - 0.952, 4.5, 0, 0], ["floor_plant", 0.1, 0, 4.85, 4, 0.32],
   ], colliders);
 
@@ -75,8 +77,11 @@ export async function buildFloor0(mats: MaterialLibrary): Promise<FloorBuild> {
   dp(roundedBox(1.5, 0.05, 0.62, 0.012, mats.walnut), 0, 1.02, 0); dp(box(0.09, 1.0, 0.5, mats.walnut), -0.64, 0.5, 0); dp(box(0.09, 1.0, 0.5, mats.walnut), 0.64, 0.5, 0); dp(box(1.2, 0.03, 0.03, mats.brass), 0, 0.24, 0.12);
   dp(roundedBox(0.96, 0.56, 0.03, 0.01, mats.obsidian), 0, 1.37, -0.13, -0.12); dp(box(0.06, 0.2, 0.04, mats.obsidian), 0, 1.1, -0.17);
   const masterScreen = dp(mesh(new THREE.PlaneGeometry(0.92, 0.5175), new THREE.MeshStandardMaterial({ color: 0x050608, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.3 }), { cast: false }), 0, 1.372, -0.107, -0.12);
+  for (const [slot, x, ry] of [["arm_lamp", -0.6, 0.6], ["mug", 0.42, 2]] as const) { const o = await loadSlot(slot); if (o) { o.position.set(x, 1.045, 0.05); o.rotation.y = ry; desk.add(o); } }
   put(desk, 7.1, 0, 2.7, -Math.PI / 2); colliders.push([6.7, 7.9, 1.9, 3.5]);
 
+  desk.add(place(new THREE.PointLight(WARM, 1.6, 2.6, 2), -0.35, 1.6, 0.25));
+  group.add(place(new THREE.PointLight(WARM, 6, 5.5, 2), 2.9, 2.35, 4.2)); // the globe above the chesterfield
   const angels = createGuardianTrio(mats); put(angels, 5.7, 0, -4.2);
 
   const light = <T extends THREE.Light>(l: T, x: number, y: number, z: number): T => { l.position.set(x, y, z); group.add(l); return l; };
@@ -98,3 +103,5 @@ export async function buildFloor0(mats: MaterialLibrary): Promise<FloorBuild> {
     bounds: [-7.6, 7.6, -5.1, 5.1], colliders, elevator, angels, jukebox, desks: [], masterScreen, pinboard: null, interactives: [jukebox, elevator, desk],
   };
 }
+
+const place = <T extends THREE.Object3D>(o: T, x: number, y: number, z: number): T => { o.position.set(x, y, z); return o; };
