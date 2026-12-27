@@ -69,7 +69,7 @@ void app.whenReady().then(async () => {
 
   ipcMain.handle("kontoret:get-state", () => c.state());
   ipcMain.handle("kontoret:desk-detail", (_e, d) => c.detail(str(d)));
-  ipcMain.handle("kontoret:task-create", (_e, p) => c.create(str(p?.deskId), str(p?.prompt, 4000), (Array.isArray(p?.runners) ? p.runners : []) as Runner[], { urgent: p?.urgent === true, hold: p?.hold === true, job: str(p?.job, 60) || undefined }));
+  ipcMain.handle("kontoret:task-create", (_e, p) => c.create(str(p?.deskId), str(p?.prompt, 16000), (Array.isArray(p?.runners) ? p.runners : []) as Runner[], { urgent: p?.urgent === true, hold: p?.hold === true, job: str(p?.job, 60) || undefined, pipeline: p?.pipeline === true }));
   ipcMain.handle("kontoret:grok-capacity", (_e, v) => c.setGrok(str(v) as Capacity));
   ipcMain.handle("kontoret:task-now", (_e, id) => c.runNow(str(id)));
   ipcMain.handle("kontoret:task-reroute", (_e, p) => c.reroute(str(p?.taskId), str(p?.runner) as Runner));

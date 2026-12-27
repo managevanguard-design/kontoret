@@ -8,6 +8,7 @@ import { inside, listDir, readJson, writeAtomic, writeJson } from "./files";
 import { progressFor } from "./progress";
 import { audit, writeAudit } from "./guardianAudit";
 import { jobsFor, runJob, stopJobs, type RunningJob } from "./localJobs";
+import { CLAUDE_ONE_PASS, engineFor, markedStep, pipelineStep, withoutMark } from "../src/shared/pipelineOrchestrator";
 
 export interface ControlConfig {
   grokWebhookUrl: string;
@@ -108,9 +109,23 @@ export class Control {
 
   /* ---------- what the window asks for ---------- */
 
-  create(deskId: string, prompt: string, runners: Runner[], more: { urgent?: boolean; hold?: boolean; job?: string } = {}): { ok: boolean; taskIds: string[]; error?: string } {
-    const desk = deskById(deskId), list = [...new Set(runners)].filter((r) => BRIDGES.includes(r)).slice(0, 2), text = prompt.trim().slice(0, 4000);
+  create(deskId: string, prompt: string, runners: Runner[], more: { urgent?: boolean; hold?: boolean; job?: string; pipeline?: boolean } = {}): { ok: boolean; taskIds: string[]; error?: string } {
+    const desk = deskById(deskId);
+    let list = [...new Set(runners)].filter((r) => BRIDGES.includes(r)).slice(0, 2), text = prompt.trim().slice(0, 16000);
     if (!desk || desk.kind !== "project" || !list.length) return { ok: false, taskIds: [], error: "Ukendt bord" };
+    // Pipeline steps from "Start produktion" / "Aktuel status": the orchestrator picks the helper and enforces the standards
+    const step = more.pipeline ? markedStep(text) : null;
+    if (step && desk.floor === 1) {
+      this.placeInProduktion(desk);
+      const want = engineFor(step, desk);
+      if (want === "local_pc") {
+        const job = jobsFor(this.workspace(desk)).find((j) => j.id === pipelineStep(step).localJob);
+        // Heavy checks run in the local workshop when the game is on its board; otherwise Claude does the step
+        if (job) more = { ...more, job: job.id }; else list = ["claude"];
+      } else list = [want];
+      if (list[0] === "grok" && this.grok.capacity === "red") more = { ...more, hold: true }; // red: it waits in the queue
+      if (list[0] === "claude" && !more.job && !text.includes(CLAUDE_ONE_PASS)) text += "\n\n" + CLAUDE_ONE_PASS;
+    }
     if (more.job) {
       const job = jobsFor(this.workspace(desk)).find((j) => j.id === more.job);
       if (!job) return { ok: false, taskIds: [], error: "Opgaven findes ikke her" };
@@ -325,7 +340,7 @@ export class Control {
     const t: Task = {
       id, deskId: desk.id, runner, agent: "", workspacePath: this.workspace(desk), prompt, status: "queued", holdReason: null,
       grokEligible: GROK_WORK.test(prompt) && !NOT_GROK.test(prompt), routedFrom: null, parallelGroup: group, sessionId: null,
-      approval: this.approval(), resultFiles: [], summary: clamp(prompt || "Egen opgave"), createdBy: "owner", createdAt: now(), updatedAt: now(), ...(more.urgent ? { urgent: true } : {}), ...(more.job ? { job: more.job } : {}),
+      approval: this.approval(), resultFiles: [], summary: clamp(withoutMark(prompt) || "Egen opgave"), createdBy: "owner", createdAt: now(), updatedAt: now(), ...(more.urgent ? { urgent: true } : {}), ...(more.job ? { job: more.job } : {}),
     };
     this.tasks.push(t);
     if (!more.suggest) this.assign(t, runner, more.hold); // a suggestion is sent nowhere before the owner says so
@@ -385,7 +400,7 @@ export class Control {
     return {
       grokCapacity: this.grok.capacity, grokNote: this.grok.note, grokUpdatedAt: this.grok.at,
       claude: { status: m.cooldownSince ? "cooldown" : "ready", cooldownUntil: m.cooldownSince ? m.resetsAt ?? new Date(m.retryAt).toISOString() : null, runsToday: m.runDay === now().slice(0, 10) ? m.runs : 0, lastError: m.lastError },
-      queue: held.map((t) => ({ taskId: t.id, deskId: t.deskId, runner: t.runner, prompt: clamp(t.prompt, 90), reason: t.holdReason === "grok" ? "Grok er på rød" : t.status === "cooldown_hold" ? "Claude holder pause" : "Venter på tur" })),
+      queue: held.map((t) => ({ taskId: t.id, deskId: t.deskId, runner: t.runner, prompt: clamp(withoutMark(t.prompt), 90), reason: t.holdReason === "grok" ? "Grok er på rød" : t.status === "cooldown_hold" ? "Claude holder pause" : "Venter på tur" })),
     };
   }
 
@@ -464,7 +479,7 @@ export class Control {
     else if (r.lostSession) { delete this.memory.sessions[t.deskId]; t.status = "queued"; }
     else if (r.cooldown) {
       this.memory.cooldownSince ??= now(); this.memory.resetsAt = r.resetsAt; this.memory.retryAt = r.resetsAt ? sleepUntil(r.resetsAt) : Date.now() + Math.min(20, 2 ** this.memory.tries++) * RETRY; // unknown: 15 min, 30, 60 … 5 hours
-      for (const q of this.tasks) if (q.runner === "claude" && (q === t || q.status === "queued")) Object.assign(q, { status: "cooldown_hold", holdReason: "cooldown", summary: clamp(q.prompt), reply: undefined, updatedAt: now() });
+      for (const q of this.tasks) if (q.runner === "claude" && (q === t || q.status === "queued")) Object.assign(q, { status: "cooldown_hold", holdReason: "cooldown", summary: clamp(withoutMark(q.prompt)), reply: undefined, updatedAt: now() });
       this.host.notify("Claude holder pause", "Køen bliver liggende og fortsætter selv.");
     } else if (r.outOfTurns) this.patch(t, { status: "done", unseen: true, summary: "Nåede ikke det hele. Skriv: fortsæt" });
     else if (!r.ok) { t.reply = r.text.slice(0, 2000); this.patch(t, { status: "failed", summary: clamp(r.text || "Fejlede"), unseen: true }); }
@@ -537,6 +552,25 @@ export class Control {
   private gameRoots(): string[] {
     const home = os.homedir();
     return [this.cfg.gamesRoot, path.join(home, "Downloads", "pf-studio", "pf-studio", "produktion"), path.join(home, "Documents", "pf-studio", "produktion")].filter(Boolean);
+  }
+
+  /** A pipeline start puts a new game folder in produktion\ (gamesRoot or the known produktion folder) instead of the office's own files */
+  private placeInProduktion(d: DeskDef): void {
+    if (!d.match) return;
+    const known = this.spaces.get(d.id);
+    const internal = path.join(this.root, "departments", floorId(d.floor), "projects", d.folder);
+    if (known && fs.existsSync(known) && path.resolve(known) !== path.resolve(internal)) return;
+    const own = this.cfg.projectWorkspaces[d.id];
+    if (own && fs.existsSync(own)) return;
+    const roots = this.gameRoots();
+    for (const r of roots) if (listDir(r).some((e) => e.isDirectory() && d.match!.test(e.name))) return; // already has a folder
+    const target = roots.find((r) => fs.existsSync(r) && fs.statSync(r).isDirectory());
+    if (!target) return;
+    try {
+      const dir = path.join(target, d.folder);
+      fs.mkdirSync(path.join(dir, "assets"), { recursive: true });
+      this.spaces.set(d.id, dir);
+    } catch { /* not writable: the office's own folder is used as before */ }
   }
 
   /** Config first, then an existing game folder on this computer, then a new folder in the office's own files */

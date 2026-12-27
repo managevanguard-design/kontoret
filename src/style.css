@@ -58,3 +58,21 @@ input[type=range] { width: 100%; accent-color: var(--warm); }
 .engines .on { background: #3b3631; border-color: var(--warm); } .engines .both { grid-column: 1 / -1; min-height: 34px; padding: 4px; text-align: center; font-size: 14px; color: var(--soft); } .engines .both.on { color: var(--text); }
 .quick { display: flex; flex-wrap: wrap; gap: 6px; } .quick button { min-height: 36px; padding: 0 12px; font-size: 15px; }
 .progress { display: grid; gap: 7px; font-size: 15px; } .between { display: flex; justify-content: space-between; gap: 10px; } .steps { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; } .steps i { height: 8px; border-radius: 2px; background: #2c2925; } .steps .done { background: var(--warm); } .steps .now { background: #7d5b36; }
+.boardshot { width: 100%; border-radius: 6px; background: #16181b; display: block; }
+.pipeline { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.pipeline li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 5px; background: #16181b; color: var(--soft); }
+.pipeline li.done { color: var(--text); }
+.pipeline li.next { color: #1a1206; background: var(--warm); font-weight: 600; }
+.pipeline li.next b { font-weight: 600; }
+.startcard b { font-size: 17px; }
+.panel.boardwide { width: min(560px, calc(100vw - 48px)); }
+button.core { width: 100%; min-height: 52px; font-size: 18px; }
+.coreloop { gap: 12px; }
+.coreloop > b { font-size: 19px; }
+.coreok { color: var(--warm); }
+.nextstep { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid #3b3631; }
+.advanced { font-size: 14px; color: var(--soft); }
+.advanced summary { cursor: pointer; pointer-events: auto; padding: 4px 0; }
+.advanced[open] { display: grid; gap: 10px; }
+.advanced textarea, .advanced select { margin-top: 8px; }
+.advanced select { width: 100%; min-height: 38px; padding: 0 10px; border: 1px solid #3b3631; border-radius: 6px; background: #16181b; color: var(--text); font: inherit; }

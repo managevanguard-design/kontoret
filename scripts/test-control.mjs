@@ -8,9 +8,9 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret-")), out = path.join(dir, "t.mjs");
-await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export * from "./electron/guardianAudit";export * from "./src/shared/router";export * from "./src/shared/registry";export * from "./electron/progress";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
+await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export * from "./electron/guardianAudit";export * from "./src/shared/router";export * from "./src/shared/registry";export * from "./electron/progress";export * from "./src/shared/gamestart";export * from "./src/shared/pipelineOrchestrator";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
 process.env.NF_PANEL = "18770"; process.env.LOCALAPPDATA = dir;
-const { Control, parseReset, splitReply, audit, brief, route, heavyForGrok, DESKS, progressFor } = await import(pathToFileURL(out));
+const { Control, parseReset, splitReply, audit, brief, route, heavyForGrok, DESKS, progressFor, scanStormwatch, nextStep, stormwatchFixPrompt, orchestratePrompt, CLAUDE_ONE_PASS, stepPrompt, engineFor, isGame } = await import(pathToFileURL(out));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const now = new Date("2026-12-27T20:00:00");
@@ -107,6 +107,54 @@ assert.equal(c.create("nf_stormwatch", "", ["local_pc"], { job: "rm -rf" }).ok, 
 c.create("nf_stormwatch", "", ["local_pc"], { job: "vaerksted" }); await wait(6500);
 assert.deepEqual(started, { key: "abc", spil: "pf_001", job: "alt" });
 assert.equal(c.detail("nf_stormwatch").tasks[0].summary, "Alt er grønt. Næste: Lyt til lyden"); shop.close();
+
+
+// Stormwatch pre-flight scanner: clean fixture vs. failing fixture, and step 9 blocking
+{
+  const clean = path.join(dir, "scan-clean"), bad = path.join(dir, "scan-bad");
+  fs.mkdirSync(path.join(clean, "frontend", "src"), { recursive: true }); fs.mkdirSync(path.join(clean, "frontend", "node_modules", "x"), { recursive: true }); fs.mkdirSync(path.join(clean, "assets", "fonts"), { recursive: true });
+  fs.writeFileSync(path.join(clean, "assets", "fonts", "LilitaOne-Regular.woff2"), "x");
+  fs.writeFileSync(path.join(clean, "frontend", "src", "style.css"), '@font-face{font-family:"Lilita One";src:url(../../assets/fonts/LilitaOne-Regular.woff2)}\n.btn{font-family:"Lilita One", sans-serif;background:url(btn_spin.png);transition:transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms}\n.spinner{animation:spin 1s linear infinite}\n@keyframes spin{to{transform:rotate(360deg)}}\n@keyframes land{0%{transform:scale(1.06)}100%{transform:scale(1)}}\n');
+  fs.writeFileSync(path.join(clean, "frontend", "src", "ui.ts"), '// example: linear-gradient( and 🎰 in a comment\nexport const icon = "icons/coin.png";\n');
+  fs.writeFileSync(path.join(clean, "frontend", "node_modules", "x", "bad.css"), ".a{background:linear-gradient(red,blue);font-family:Arial}");
+  const c1 = scanStormwatch(clean);
+  assert.equal(c1.clean, true, JSON.stringify(c1.findings)); assert.equal(c1.scannedFiles, 2);
+
+  fs.mkdirSync(path.join(bad, "frontend"), { recursive: true });
+  fs.writeFileSync(path.join(bad, "frontend", "style.css"), ".btn{background:linear-gradient(#fff,#000);font-family:Arial, sans-serif;transition:top 300ms linear}\n.panel{background:radial-gradient(circle,#fff,#000)}\n@keyframes drop{from{top:-40px}to{top:0}}\n");
+  fs.writeFileSync(path.join(bad, "frontend", "index.html"), "<button>\u{1F3B0} Spin \u2B50</button>");
+  const c2 = scanStormwatch(bad);
+  const rules = new Set(c2.findings.map((f) => f.rule));
+  assert.equal(c2.clean, false);
+  for (const r of ["gradient", "emoji", "font", "animation"]) assert.ok(rules.has(r), "missing rule " + r + " " + JSON.stringify(c2.findings));
+  assert.ok(c2.findings.every((f) => f.file.startsWith("frontend/") && f.count > 0 && f.line > 0));
+  assert.equal(scanStormwatch(null), null);
+
+  const desk = (stormwatch, done) => ({ id: "nf_redline", floor: 1, kind: "project", project: "Redline", title: "Redline", state: "idle", activeTaskIds: [], progress: { step: 9, name: "Indsendelse", done, pct: 90, waits: false, note: "", paused: false, stormwatch } });
+  const blocked = nextStep(desk(c2, [1, 2, 3, 4, 5, 6, 7, 8]));
+  assert.equal(blocked.blocked, true); assert.equal(blocked.step, 9); assert.equal(blocked.action, "Ret Stormwatch-fejl"); assert.match(blocked.monitor, /Stormwatch/);
+  const early = nextStep(desk(c2, [1, 2, 3]));
+  assert.equal(early.blocked, false); assert.equal(early.stormwatch.length, c2.findings.length); assert.equal(early.monitor, "Næste: Trin 4 · Spilbar kerne");
+  const ok = nextStep(desk(c1, [1, 2, 3, 4, 5, 6, 7, 8]));
+  assert.equal(ok.blocked, false); assert.equal(ok.monitor, "Næste: Trin 9 · Indsendelse");
+  // A yes to step 4 starts step 5, work in progress leaves no button, and a game whose files are elsewhere is not built again
+  const waits = desk(c1, [1, 2, 3]); waits.progress.waits = true; const yes = nextStep(waits);
+  assert.deepEqual([yes.step, yes.run, yes.action], [4, 5, "Godkend og fortsæt"]); assert.match(stepPrompt("Redline", yes), /godkendt trin 4 i Redline\. Fortsæt med trin 5/);
+  waits.activeTaskIds = ["t1"]; assert.equal(nextStep(waits).action, null);
+  assert.equal(nextStep(desk(null, [1, 2, 3, 4, 7])).kind, "missing"); assert.equal(isGame({ ...waits, id: "nf_grok_visuals" }), false);
+  // An empty assets folder is no passed step, and the scan notices a changed file
+  const fresh = path.join(dir, "ny"); fs.mkdirSync(path.join(fresh, "assets"), { recursive: true }); assert.equal(progressFor(defs.nf_hyperdome, fresh, []).pct, 0);
+  assert.equal(scanStormwatch(clean), c1); fs.writeFileSync(path.join(clean, "frontend", "src", "ui.ts"), 'export const icon = "\u{1F3B0}";'); assert.equal(scanStormwatch(clean).clean, false);
+  // Through the control layer: the mark is never shown, and red keeps a Grok step in the queue
+  c.setGrok("red"); const s3 = c.create("nf_hyperdome", orchestratePrompt("Hyperdome", 3), ["claude"], { pipeline: true }).taskIds[0]; await wait(120);
+  const t3 = c.detail("nf_hyperdome").tasks.find((t) => t.id === s3); assert.deepEqual([t3.runner, t3.status, t3.holdReason], ["grok", "queued", "grok"]); assert.match(t3.summary, /^Fortsæt Hyperdome/);
+  assert.ok(fs.existsSync(path.join(dir, "produktion/hyperdome/assets"))); assert.ok(!c.state().usage.queue.some((q) => q.prompt.includes("[["))); c.cancel(s3); c.setGrok("green");
+  const fix = stormwatchFixPrompt("Redline", blocked.stormwatch);
+  assert.match(fix, /frontend\/style\.css/); assert.match(fix, /Trin 9 er blokeret/); assert.match(fix, /animationsspecifikation/i); assert.ok(fix.includes(CLAUDE_ONE_PASS));
+  for (let n = 1; n <= 9; n++) { const t = orchestratePrompt("Redline", n, "continue"); assert.ok(t.includes("cubic-bezier(0.22, 1, 0.36, 1)"), "spec missing in step " + n); assert.equal(t.includes(CLAUDE_ONE_PASS), n !== 3, "one-pass rule step " + n); assert.ok(t.length < 16000, "prompt too long " + t.length); }
+  assert.ok(fix.length < 16000);
+  console.log("Stormwatch-scanner og animationsspec: bestået");
+}
 
 const old = [{ ...a, status: "waiting_owner", updatedAt: new Date(Date.now() - 80 * 3600e3).toISOString() }];
 assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] })).map((f) => f.code).join(), "DRIFT,BLOCKED");

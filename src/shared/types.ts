@@ -71,6 +71,31 @@ export interface Progress {
   done: number[]; pct: number;
   /** The step is built and waits for the owner */
   waits: boolean; note: string; paused: boolean;
+  /** Stormwatch pre-flight scan of the game's frontend files (v0.4.2). Null when the game folder is not on this computer. */
+  stormwatch?: StormwatchScan | null;
+}
+
+export type StormwatchRule = "gradient" | "emoji" | "font" | "animation";
+export interface StormwatchFinding {
+  rule: StormwatchRule;
+  /** Plain Danish name of the rule */
+  label: string;
+  /** File, relative to the game folder, with forward slashes */
+  file: string;
+  count: number;
+  /** First line where it was found */
+  line: number;
+  /** Short sample of what was found */
+  sample: string;
+}
+export interface StormwatchScan {
+  /** Frontend source files that were read */
+  scannedFiles: number;
+  /** No blocking findings */
+  clean: boolean;
+  /** Number of findings (one per rule per file) */
+  total: number;
+  findings: StormwatchFinding[];
 }
 
 export interface DeskView {

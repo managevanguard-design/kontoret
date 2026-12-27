@@ -137,11 +137,12 @@ function use(): void {
   player.controls.unlock();
   if (o.userData.interactive === "elevator") hud.showLift(floor);
   else if (o.userData.interactive === "music_player") hud.showJukebox();
-  else hud.showDesk(String(o.userData.deskId));
+  else if (o.userData.interactive === "board") hud.showBoard(String(o.userData.deskId));
+    else hud.showDesk(String(o.userData.deskId));
 }
 
 function bindInput(): void {
-  canvas.addEventListener("click", () => { if (shot || !hud.started) return; if (hud.open) hud.close(); else player.lock(); });
+  canvas.addEventListener("click", () => { if (shot || !hud.started) return; if (hud.open) hud.close(); else if (player.controls.isLocked && hovered()) use(); else player.lock(); });
   window.addEventListener("keydown", (e) => {
     if (e.code === "Escape" && hud.open) return hud.close();
     if (shot || !hud.started || e.ctrlKey || e.metaKey || /TEXTAREA|INPUT/.test((e.target as HTMLElement).tagName)) return;
@@ -165,7 +166,7 @@ function animate(): void {
   if (t - aimAt > 0.1) {
     aimAt = t; aim = hud.open || !hud.started ? null : hovered();
     const k = aim?.userData.interactive, d = k === "desk" ? state?.desks[String(aim!.userData.deskId)] : null;
-    hud.setHint(!aim ? "" : k === "elevator" ? "E  Elevator" : k === "music_player" ? "E  Jukebox" : `E  ${deskById(String(aim.userData.deskId))?.title ?? "Bord"}${d && d.kind === "project" ? ` · ${d.badge}` : ""}`);
+    hud.setHint(!aim ? "" : k === "elevator" ? "E  Elevator" : k === "music_player" ? "E  Jukebox" : k === "board" ? "E  Board" : `E  ${deskById(String(aim.userData.deskId))?.title ?? "Bord"}${d && d.kind === "project" ? ` · ${d.badge}` : ""}`);
   }
   if (floor === 0 && floors[0].jukebox) pulseJukebox(floors[0].jukebox, jukebox.level(), jukebox.playing);
   if (floor === 1 && state) for (const r of floors[1].desks) if (state.desks[r.deskId]) applyLamp(r, state.desks[r.deskId], t, calm);
@@ -178,5 +179,7 @@ function resize(): void {
   renderer.setSize(window.innerWidth, window.innerHeight); postfx?.composer.setPixelRatio(ratio); postfx?.setSize(window.innerWidth, window.innerHeight);
 }
 window.addEventListener("resize", resize);
+
+window.addEventListener("kontoret-gamestart", () => { if (state) apply(state); });
 
 void boot().catch((e) => { console.error(e); errors.push(String(e)); });

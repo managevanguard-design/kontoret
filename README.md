@@ -47,6 +47,14 @@ Kun trin med bestået port giver procent. Bordlampen er tændt, når bordet har 
 
 Overblik åbnes med M, Tab eller messingtavlen ved elevatoren i lobbyen.
 
+## Knapperne på et spilbord (0.4.2)
+
+- **Start produktion** laver spilmappen i `produktion` og sender trin 1. **Aktuel status** viser det ene næste skridt.
+- Trin, porte og hjælper ligger i `src/shared/pipelineOrchestrator.ts`. Næste skridt regnes ud i `src/shared/gamestart.ts`.
+- "Godkend og fortsæt" starter trinnet efter det, der ventede.
+- Stormwatch-kontrollen (`scanStormwatch` i `electron/progress.ts`) læser spillets CSS, HTML og JS og spærrer trin 9, til fundene er rettet. Filerne læses kun igen, når en af dem er ændret.
+- Egne beskeder ligger under **Avanceret**.
+
 ## Koden
 
 | Fil | Ansvar |

@@ -76,11 +76,10 @@ export async function buildFloor0(mats: MaterialLibrary): Promise<FloorBuild> {
     return s;
   };
   const lamp = light(new THREE.PointLight(WARM, 15, 10, 2), S.x, 1.74, S.z); lamp.castShadow = true; lamp.shadow.mapSize.set(1024, 1024); lamp.shadow.bias = -0.002; lamp.shadow.normalBias = 0.03; lamp.shadow.radius = 5;
-  light(new THREE.PointLight(0xffa552, 1.3, 3.2, 2), 0.35, 1.0, B + 1.5);
+  light(new THREE.PointLight(0xffa552, 0.5, 3.2, 2), 0.35, 1.0, B + 1.5); // jukebox light, dimmed after playtest
   spot(15, 6, 0.42, [5.72, 3.4, -3.3], [5.72, 1.0, B], true);
   light(new THREE.PointLight(0xffb070, 2.6, 4.6, 2), -7.1, 0.75, -3.2); light(new THREE.PointLight(0xffb070, 2.2, 4.4, 2), -2.7, 0.75, -3.4); light(new THREE.PointLight(0xffb070, 1.7, 4, 2), -5.1, 0.5, -0.1);
   spot(9, 6, 0.7, [-5.1, 3.1, -2.2], [-5.1, 1.2, B]);
-  for (const x of [-0.6, 1.9, 3.7]) spot(4, 5, 0.6, [x, 3.45, B + 1.1], [x, 0.8, B]); // wash down the walnut
   spot(20, 6.5, 0.5, [-3.6, 3.3, 1.6], [-1.95, 1.3, -0.9]); // catches the concrete pillar
   light(new THREE.PointLight(WARM, 2.4, 3.6, 2), P.x, 1.45, P.z - 0.1);
 

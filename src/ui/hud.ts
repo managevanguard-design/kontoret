@@ -3,6 +3,8 @@ import { FLOORS, deskById, type Runner } from "../shared/registry";
 import { heavyForGrok, jobFor, route } from "../shared/router";
 import { STEPS, type Ask, type Capacity, type DeskDetail, type DeskView, type Finding, type KontoretState, type Lamp, type Progress, type Task } from "../shared/types";
 import type { KontoretNative } from "../vite-env";
+import { assetUrl } from "../engine/assets";
+import { engineFor, isGame, markGameStarted, neverStarted, nextStep, stepPrompt, stormwatchStatus } from "../shared/gamestart";
 
 type Pill = Runner | "both";
 const WHO: Record<Runner, string> = { claude: "Claude", grok: "Grok", local_pc: "Lokal PC" };
@@ -44,7 +46,8 @@ export interface HudHandlers { onDesk: (deskId: string) => void; onFloor: (floor
 
 export class Hud {
   private hint: HTMLElement; private where: HTMLElement; private lock: HTMLElement; private panel: HTMLElement;
-  private kind: "desk" | "overview" | "juke" | "lift" | null = null;
+  private kind: "desk" | "overview" | "juke" | "lift" | "board" | null = null;
+  private shotAt = 0; private statusOpen = false; private coreNote = "";
   private deskId = ""; private pill: Pill = "claude"; private chosen = false; private urgent = false; private asking: string | null = null; private tab: "desks" | "queue" = "desks"; private draft = new Map<string, string>(); private opened = new Set<string>();
   private state: KontoretState | null = null; private findings: Finding[] | null = null; private drawn = 0; private down = false; private floor = 0;
 
@@ -70,7 +73,7 @@ export class Hud {
   update(s: KontoretState, floor: number): void {
     this.state = s; this.floor = floor; this.setFloor(floor);
     if (this.down) return;
-    if (this.kind === "desk") void this.drawDesk(); else if (this.kind === "overview") this.drawOverview();
+    if (this.kind === "desk") void this.drawDesk(); else if (this.kind === "overview") this.drawOverview(); else if (this.kind === "board") this.drawBoard();
   }
 
   close(): void { if (!this.kind) return; this.kind = null; this.panel.classList.add("hidden"); this.panel.replaceChildren(); this.h.onClose(); }
@@ -87,13 +90,14 @@ export class Hud {
   showDesk(deskId: string): void {
     const d = deskById(deskId); if (!d) return;
     if (d.kind !== "project") return this.showOverview();
-    this.deskId = deskId; this.chosen = this.urgent = false; this.asking = null; this.pill = route(this.draft.get(deskId) ?? "", d.defaultRunner ?? "claude", this.state?.usage?.grokCapacity ?? "green").runner; this.opened.clear(); this.show("desk"); void this.drawDesk(true);
+    this.deskId = deskId; this.statusOpen = false; this.coreNote = ""; this.chosen = this.urgent = false; this.asking = null; this.pill = route(this.draft.get(deskId) ?? "", d.defaultRunner ?? "claude", this.state?.usage?.grokCapacity ?? "green").runner; this.opened.clear(); this.show("desk"); void this.drawDesk(true);
   }
 
   private async drawDesk(focus = false): Promise<void> {
     const api = window.kontoret, d = this.state?.desks[this.deskId], id = this.deskId, n = ++this.drawn;
     if (!api || !d) { const def = deskById(id)!; return this.fill(this.head(def.title), el("p", "sub", "Åbn Kontoret som app for at give opgaver.")); }
     const more = await api.deskDetail(id); if (this.kind !== "desk" || this.deskId !== id || n !== this.drawn) return;
+    if (isGame(d)) return this.drawCore(d, more, api, id);
     const input = el("textarea"); input.placeholder = "Hvad skal der ske?"; input.rows = 2; input.maxLength = 4000; input.value = this.draft.get(id) ?? "";
     const grok = this.state!.usage.grokCapacity, cool = this.state!.claude.cooldown, home = d.defaultRunner ?? "claude";
     const why = el("p", "sub why");
@@ -122,9 +126,8 @@ export class Hud {
     // Ready-made starts. Those for Claude and Grok fill in the text, so nothing is sent before you press Send.
     const write = (p: Pill, t: string) => () => { this.draft.set(id, t); this.pill = p; this.chosen = true; void this.drawDesk(true); }, p = d.progress;
     const quick = el("div", "quick", more.game && btn("Spil", () => api.play(id)),
-      p && btn("Næste trin", write("claude", `Fortsæt ${d.project} med trin ${p.step}: ${p.name}. Læs START_HER.md og MASTER_PIPELINE.md først. Stop ved porten, og sig, hvad jeg skal se.`)),
-      btn("Ny grafik", write("grok", `Lav nye billeder${d.active ? ` til ${d.project} i spillets stil` : ""}: `)),
-      ...more.jobs.map((j) => btn(j.label, () => send({ job: j.id }))), btn("Åbn filer", () => api.openFolder(id)));
+      p && btn("Næste trin", write("claude", "Fortsæt " + d.project + " med trin " + p.step + ": " + p.name + ". Læs START_HER.md og MASTER_PIPELINE.md først. Stop ved porten, og sig, hvad jeg skal se.")),
+      ...more.jobs.map((j) => btn(j.label, () => send({ job: j.id }))));
     const rush = el("input"); rush.type = "checkbox"; rush.checked = this.urgent; rush.onchange = () => { this.urgent = rush.checked; };
     const hurry = this.pill === "claude" && cool ? el("label", "check", rush, "Haster") : null;
     const live = more.tasks.filter((t) => !["done", "cancelled", "failed"].includes(t.status) || t.unseen), last = live.length ? null : more.tasks.find((t) => t.reply);
@@ -169,6 +172,154 @@ export class Hud {
       acts.push(btn(on ? "Skjul svar" : "Læs svar", () => { if (on) this.opened.delete(t.id); else this.opened.add(t.id); void this.drawDesk(); }, "quiet"));
     }
     return el("article", "task", el("div", "who", WHO[t.runner]), el("p", "", title), ...body, row(...acts));
+  }
+
+
+  /* ---------- game desk: one-button core loop (Floor 1) ----------
+     Never in production  -> one button "Start produktion": creates the game folder and queues step 1 by itself.
+     In production        -> one button "Aktuel status": shows the single next step and one action to run it.
+     Everything else (custom messages, helper choice) stays collapsed under "Avanceret". */
+  private helper(d: DeskView): Runner { return d.defaultRunner === "grok" ? "grok" : "claude"; }
+
+  private drawCore(d: DeskView, more: DeskDetail, api: KontoretNative, id: string): void {
+    const fresh = neverStarted(d), error = el("p", "error");
+    const card = el("div", "note coreloop");
+    if (fresh) {
+      card.append(el("b", "", "Klar til produktion"), el("p", "sub", "Spillet har ikke været i produktion endnu. Tryk på knappen, så bliver alt sat op, og første trin starter af sig selv."));
+      const start = btn("Start produktion", async () => {
+        if (this.coreNote === "busy") return;
+        this.coreNote = "busy"; start.disabled = true;
+        // createTask runs the existing create()/workspace flow: the game folder is made if it is missing
+        const r = await api.createTask({ deskId: id, prompt: stepPrompt(d.project, nextStep(d), true), runners: [engineFor(nextStep(d).run, d)], pipeline: true });
+        if (r.ok) markGameStarted(id);
+        this.coreNote = r.ok ? `Produktionen er startet. ${this.sent(engineFor(nextStep(d).run, d))}` : "";
+        this.statusOpen = false;
+        if (!r.ok) { this.coreNote = ""; start.disabled = false; error.textContent = r.error ?? "Det gik ikke. Prøv igen."; return; }
+        void this.drawDesk();
+      }, "main core");
+      card.append(start);
+    } else {
+      const n = nextStep(d);
+      card.append(el("b", "", n.finished ? "Klar til upload" : "I produktion"), el("p", "sub", n.phase));
+      if (this.coreNote && this.coreNote !== "busy") card.append(el("p", "sub coreok", this.coreNote));
+      if (!this.statusOpen) card.append(btn("Aktuel status", () => { this.statusOpen = true; this.coreNote = ""; void this.drawDesk(); }, "main core"));
+      else card.append(this.nextStepBox(d, more, api, id, error));
+    }
+    card.append(error);
+    // The helper for this step may be missing: say so here, not after the click
+    const need = engineFor(nextStep(d).run, d), missing = need === "grok" ? this.grokSetup() : this.setup();
+    if (missing && (fresh || this.statusOpen)) card.append(missing);
+    this.fill(this.head(d.title), card, this.advanced(d, more, api, id));
+  }
+
+  /** What really happened to a task that was just sent */
+  private sent(r: Runner): string {
+    const s = this.state;
+    if (r === "claude" && s && (!s.claude.installed || s.claude.loggedIn === false)) return "Trinnet venter, til Claude er klar.";
+    if (r === "claude" && s?.claude.cooldown) return "Trinnet ligger i kø, til Claude er tilbage.";
+    if (r === "grok" && s?.usage.grokCapacity === "red") return "Trinnet ligger i kø, for Grok er på rød.";
+    if (r === "grok" && s && !s.grok.connected) return "Trinnet er lagt i mappen til Grok.";
+    return "Trinnet er sat i gang.";
+  }
+
+  /** After "Aktuel status": only the single next step, with one action to run it */
+  private nextStepBox(d: DeskView, more: DeskDetail, api: KontoretNative, id: string, error: HTMLElement): HTMLElement {
+    const box = el("div", "nextstep"), n = nextStep(d);
+    // Something that needs the owner comes first: it is the single next step
+    const ask = more.tasks.find((t) => more.asks[t.id]);
+    const approval = more.tasks.find((t) => t.status === "ready_approval");
+    const offer = more.tasks.find((t) => t.createdBy !== "owner" && t.status === "waiting_owner");
+    const failed = more.tasks[0]?.status === "failed" ? more.tasks[0] : undefined, answer = more.tasks.find((t) => t.unseen && t.status === "done"); // an old failure is history
+    if (ask) {
+      const a = more.asks[ask.id];
+      box.append(el("p", "sub", "Næste skridt"), el("p", "", a.title));
+      if (a.detail) box.append(el("code", "", a.detail));
+      const say = (x: { yes: boolean; choice?: string }) => api.answer({ taskId: ask.id, askId: a.id, ...x }).then(() => void this.drawDesk());
+      if (a.kind === "question") box.append(row(...(a.options ?? []).map((o, i) => btn(o, () => say({ yes: true, choice: o }), i === 0 ? "main core" : ""))));
+      else box.append(row(btn("Ja, fortsæt", () => say({ yes: true }), "main core"), btn("Nej", () => say({ yes: false }), "quiet")));
+      return box;
+    }
+    if (approval) {
+      box.append(el("p", "sub", "Næste skridt"), el("p", "", approval.approval.title || approval.summary));
+      box.append(row(btn("Godkend og fortsæt", () => api.decide({ taskId: approval.id, decision: "approved" }).then(() => void this.drawDesk()), "main core"), btn("Afvis", () => api.decide({ taskId: approval.id, decision: "rejected" }).then(() => void this.drawDesk()), "quiet")));
+      return box;
+    }
+    if (offer) {
+      box.append(el("p", "sub", "Næste skridt"), el("p", "", offer.summary || offer.prompt));
+      box.append(btn("Start", () => api.accept(offer.id).then(() => void this.drawDesk()), "main core"));
+      return box;
+    }
+    if (answer) box.append(this.task(answer, more, api)); // what the helper wants you to see
+    box.append(el("p", "sub", "Næste skridt"), el("p", "", n.next));
+    if (n.kind === "approve" && more.game) box.append(btn("Spil det først", () => api.play(id)));
+    if (n.stormwatch.length) {
+      // Stormwatch pre-flight: the flagged files, shown before the single action
+      box.append(el("p", n.blocked ? "error" : "sub", n.blocked ? "Stormwatch-kontrollen blokerer trin 9 (Indsendelse):" : `Stormwatch-kontrollen har fundet ${n.stormwatch.length} fejl, som skal rettes før trin 9:`));
+      box.append(el("ul", "stormwatch", ...stormwatchStatus(n).map((t) => el("li", "sub", t))));
+    } else if (d.progress?.stormwatch?.clean && d.progress.stormwatch.scannedFiles) box.append(el("p", "sub", "Stormwatch-kontrollen af spillets filer er grøn."));
+    if (failed && !n.finished && n.kind !== "wait") {
+      box.append(el("p", "sub", "Sidste forsøg gik ikke igennem."));
+      box.append(btn("Prøv igen", () => api.reroute({ taskId: failed.id, runner: failed.runner }).then(() => void this.drawDesk()), "main core"));
+      return box;
+    }
+    if (n.action) {
+      const go = btn(n.action, async () => {
+        go.disabled = true;
+        const r = await api.createTask({ deskId: id, prompt: stepPrompt(d.project, n), runners: [engineFor(n.run, d)], pipeline: true });
+        if (r.ok) { this.coreNote = this.sent(engineFor(n.run, d)); this.statusOpen = false; } else error.textContent = r.error ?? "Det gik ikke. Prøv igen.";
+        void this.drawDesk();
+      }, "main core");
+      box.append(go);
+    }
+    return box;
+  }
+
+  /** Custom messages and helper choice, collapsed so the default card stays the one-button loop */
+  private advanced(d: DeskView, more: DeskDetail, api: KontoretNative, id: string): HTMLElement {
+    const det = el("details", "advanced"), sum = el("summary", "", "Avanceret");
+    det.append(sum); det.open = this.opened.has("advanced:" + id);
+    det.ontoggle = () => { if (det.open === this.opened.has("advanced:" + id)) return; if (det.open) this.opened.add("advanced:" + id); else this.opened.delete("advanced:" + id); void this.drawDesk(); };
+    if (!det.open) return det;
+    const input = el("textarea"); input.placeholder = "Skriv en besked til " + d.title; input.rows = 2; input.maxLength = 4000; input.value = this.draft.get(id) ?? "";
+    input.setAttribute("aria-label", "Besked"); input.oninput = () => this.draft.set(id, input.value);
+    const who = el("select"); who.setAttribute("aria-label", "Hvem skal gøre det");
+    for (const r of ["claude", "grok", "local_pc"] as const) { const o = el("option", "", WHO[r]); o.value = r; o.selected = r === this.helper(d); who.append(o); }
+    const err = el("p", "error");
+    const send = async () => {
+      if (!input.value.trim()) { err.textContent = "Skriv en besked først."; return; }
+      const r = await api.createTask({ deskId: id, prompt: input.value, runners: [who.value as Runner] });
+      if (r.ok) { this.draft.delete(id); void this.drawDesk(); } else err.textContent = r.error ?? "Det gik ikke";
+    };
+    const live = more.tasks.filter((t) => !["done", "cancelled", "failed"].includes(t.status) || t.unseen);
+    det.append(...live.map((t) => this.task(t, more, api)), input, who, err, row(btn("Send", send)));
+    return det;
+  }
+
+  /* ---------- rolling board ---------- */
+  showBoard(deskId: string): void {
+    this.deskId = deskId; this.shotAt = 0; this.show("board"); this.drawBoard();
+  }
+  private shots(deskId: string): { src: string; caption: string }[] {
+    const short = deskId.replace(/^nf_/, "");
+    const out = [
+      { src: assetUrl("boards/board_" + deskId + ".webp"), caption: "Konceptboard" },
+      { src: assetUrl("posters/poster_" + deskId + ".webp"), caption: "Plakat" },
+    ];
+    const screen = __SCREENS__.find((f) => f.toLowerCase().startsWith("screen_" + short));
+    if (screen) out.push({ src: assetUrl("screens/" + screen), caption: "Skærmbillede" });
+    return out;
+  }
+  private drawBoard(): void {
+    const id = this.deskId, def = deskById(id), d = this.state?.desks[id];
+    const shots = this.shots(id), i = ((this.shotAt % shots.length) + shots.length) % shots.length, cur = shots[i];
+    const img = el("img", "boardshot"); img.src = cur.src; img.alt = cur.caption;
+    const prev = btn("Forrige", () => { this.shotAt = i - 1; this.drawBoard(); });
+    const next = btn("Næste", () => { this.shotAt = i + 1; this.drawBoard(); });
+    const p = d?.progress;
+    const status = !d ? el("p", "sub", "") : neverStarted(d) ? el("p", "sub", "Klar til produktion. Start fra bordet med \"Start produktion\".")
+      : isGame(d) ? el("div", "progress", el("p", "", nextStep(d).phase), el("p", "sub", nextStep(d).next))
+      : p ? progressBar(p) : el("p", "sub", "Ingen fremdrift endnu.");
+    this.fill(this.head((def?.title ?? "Board") + " · board"), status, img, el("p", "sub", cur.caption + " · " + (i + 1) + " af " + shots.length), el("div", "row", prev, next));
   }
 
   /* ---------- overview, lift, music ---------- */

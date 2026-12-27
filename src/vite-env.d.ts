@@ -9,7 +9,7 @@ export interface KontoretNative {
   getState(): Promise<KontoretState>;
   onState(cb: (s: KontoretState) => void): () => void;
   deskDetail(deskId: string): Promise<DeskDetail>;
-  createTask(p: { deskId: string; prompt: string; runners: Runner[]; urgent?: boolean; hold?: boolean; job?: string }): Ok;
+  createTask(p: { deskId: string; prompt: string; runners: Runner[]; urgent?: boolean; hold?: boolean; job?: string; pipeline?: boolean }): Ok;
   setGrok(c: Capacity): Ok;
   runNow(taskId: string): Ok;
   reroute(p: { taskId: string; runner: Runner }): Ok;
