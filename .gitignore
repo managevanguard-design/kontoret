@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-electron/
+release/
+.DS_Store
+*.log
+kontoret.config.json
+grok-bridge/**/*.png
+grok-bridge/**/*.glb
+!grok-bridge/**/.gitkeep
+claude-bridge/**/*
+!claude-bridge/.gitkeep
+!claude-bridge/README.md
+.env
+.env.local

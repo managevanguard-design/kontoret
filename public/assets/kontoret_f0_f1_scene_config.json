@@ -1,0 +1,431 @@
+{
+  "schemaVersion": "1.0.0",
+  "package": "Kontoret_Drop1_Lobby_NightFerry_2026-12-27",
+  "aestheticDirection": "Nordic/Japanese-modernist dark architect studio — dark ambient rooms, warm 2700K tungsten light islands ONLY over active desks and hero props, zero corporate fluorescence, zero neon/RGB.",
+  "palette": {
+    "obsidianBg": "#0B0D10",
+    "charcoalWall": "#161A20",
+    "smokedWalnut": "#3B281E",
+    "brushedBrass": "#C8A165",
+    "lampTungsten2700K": "#FFB86B",
+    "lampHighlight": "#FFE0B2",
+    "idleShadow": "#090B0E",
+    "statusWaitingAmber": "#F59E0B",
+    "statusWorkingEmerald": "#10B981",
+    "statusPausedSlate": "#475569"
+  },
+  "renderer": {
+    "antialias": true,
+    "toneMapping": "ACESFilmicToneMapping",
+    "toneMappingExposure": 1.05,
+    "outputColorSpace": "SRGBColorSpace",
+    "shadowMap": {
+      "enabled": true,
+      "type": "PCFSoftShadowMap",
+      "mapSize": 1024
+    }
+  },
+  "postProcessing": {
+    "unrealBloomPass": {
+      "enabled": true,
+      "threshold": 0.85,
+      "strength": 0.35,
+      "radius": 0.45
+    },
+    "ssaoPass": {
+      "enabled": true,
+      "kernelRadius": 0.42,
+      "minDistance": 0.002,
+      "maxDistance": 0.14
+    }
+  },
+  "lightingRig": {
+    "ambientLight": {
+      "color": "#1A1E26",
+      "intensity": 0.05
+    },
+    "hemisphereLight": {
+      "skyColor": "#1E2430",
+      "groundColor": "#0B0D10",
+      "intensity": 0.07
+    },
+    "activeDeskSpotLight": {
+      "color": "#FFB86B",
+      "intensity": 4.2,
+      "distance": 4.2,
+      "angleRad": 0.72,
+      "penumbra": 0.65,
+      "decay": 2,
+      "castShadow": true,
+      "shadowBias": -0.0004,
+      "emissiveNodeName": "lamp_bulb_emissive",
+      "emissiveIntensityOn": 2.2
+    },
+    "pausedDeskLight": {
+      "intensity": 0,
+      "emissiveIntensityOff": 0
+    },
+    "heroLanternPointLight": {
+      "color": "#FFB86B",
+      "intensity": 2.6,
+      "distance": 5.5,
+      "decay": 2,
+      "emissiveNodeName": "lantern_emissive"
+    },
+    "jukeboxPointLight": {
+      "color": "#FFA94D",
+      "intensity": 1.8,
+      "distance": 3.4,
+      "decay": 2,
+      "emissiveNodeName": "jukebox_glow"
+    }
+  },
+  "materials": {
+    "mat_raw_concrete": {
+      "albedo": "materials/mat_raw_concrete_albedo.png",
+      "normal": "materials/mat_raw_concrete_normal.png",
+      "roughness": "materials/mat_raw_concrete_roughness.png",
+      "metalness": 0,
+      "normalScale": 0.85,
+      "repeat": [
+        4,
+        2
+      ]
+    },
+    "mat_smoked_walnut": {
+      "albedo": "materials/mat_smoked_walnut_albedo.png",
+      "normal": "materials/mat_smoked_walnut_normal.png",
+      "roughness": "materials/mat_smoked_walnut_roughness.png",
+      "metalness": 0,
+      "normalScale": 0.65,
+      "repeat": [
+        2,
+        2
+      ]
+    },
+    "mat_brushed_brass": {
+      "albedo": "materials/mat_brushed_brass_albedo.png",
+      "normal": "materials/mat_brushed_brass_normal.png",
+      "roughness": "materials/mat_brushed_brass_roughness.png",
+      "metalness": 0.92,
+      "normalScale": 0.35,
+      "repeat": [
+        1,
+        1
+      ]
+    },
+    "mat_dark_studio_floor": {
+      "albedo": "materials/mat_dark_studio_floor_albedo.png",
+      "normal": "materials/mat_dark_studio_floor_normal.png",
+      "roughness": "materials/mat_dark_studio_floor_roughness.png",
+      "metalness": 0.05,
+      "normalScale": 0.5,
+      "repeat": [
+        6,
+        6
+      ]
+    }
+  },
+  "floors": {
+    "floor0_garage_lobby": {
+      "label": "Etage 0 — Garage & Lobby",
+      "dimensionsM": {
+        "width": 14,
+        "depth": 10,
+        "height": 3.6
+      },
+      "surfaceMaterials": {
+        "walls": "mat_raw_concrete",
+        "accentPaneling": "mat_smoked_walnut",
+        "floor": "mat_dark_studio_floor",
+        "elevatorDoors": "mat_brushed_brass"
+      },
+      "spawnPoint": {
+        "pos": [
+          -1.5,
+          1.65,
+          3.8
+        ],
+        "lookAt": [
+          2.2,
+          1.3,
+          -1
+        ]
+      },
+      "props": [
+        {
+          "id": "lobby_jukebox",
+          "model": "models/jukebox_lobby.glb",
+          "pos": [
+            0.8,
+            0,
+            -3.4
+          ],
+          "rotYDeg": 0,
+          "interactive": "music_player"
+        },
+        {
+          "id": "lobby_sofa",
+          "model": "models/sofa_round_lobby.glb",
+          "pos": [
+            2.8,
+            0,
+            0.4
+          ],
+          "rotYDeg": 0
+        },
+        {
+          "id": "lobby_washi_lantern",
+          "model": "models/lamp_washi_lantern.glb",
+          "pos": [
+            2.8,
+            0,
+            -1.2
+          ],
+          "rotYDeg": 0,
+          "lightPreset": "heroLanternPointLight"
+        }
+      ],
+      "wallTextures": [
+        {
+          "id": "elevator_directory",
+          "texture": "textures/wall_elevator_directory_f0_f5.png",
+          "pos": [
+            5.2,
+            1.55,
+            -4.92
+          ],
+          "sizeM": [
+            0.75,
+            0.75
+          ]
+        }
+      ]
+    },
+    "floor1_night_ferry_games": {
+      "label": "Etage 1 — Night Ferry Games",
+      "dimensionsM": {
+        "width": 14,
+        "depth": 11,
+        "height": 3.4
+      },
+      "surfaceMaterials": {
+        "walls": "mat_raw_concrete",
+        "floor": "mat_dark_studio_floor",
+        "ceilingModule": "models/ceiling_slat_module.glb",
+        "windowBackdrop": "textures/env_harbor_night_panorama.png"
+      },
+      "spawnPoint": {
+        "pos": [
+          0,
+          1.65,
+          4.4
+        ],
+        "lookAt": [
+          0,
+          1.3,
+          -1.5
+        ]
+      },
+      "props": [
+        {
+          "id": "desk_neon_katana",
+          "model": "models/desk_night_ferry.glb",
+          "pos": [
+            -3,
+            0,
+            -1
+          ],
+          "rotYDeg": 15,
+          "status": "active"
+        },
+        {
+          "id": "lamp_neon_katana",
+          "model": "models/lamp_architect_desk.glb",
+          "pos": [
+            -3.55,
+            0.74,
+            -1.18
+          ],
+          "rotYDeg": 35,
+          "lightPreset": "activeDeskSpotLight"
+        },
+        {
+          "id": "desk_hyperdome",
+          "model": "models/desk_night_ferry.glb",
+          "pos": [
+            0.2,
+            0,
+            -2.6
+          ],
+          "rotYDeg": 0,
+          "status": "active"
+        },
+        {
+          "id": "lamp_hyperdome",
+          "model": "models/lamp_architect_desk.glb",
+          "pos": [
+            -0.35,
+            0.74,
+            -2.8
+          ],
+          "rotYDeg": 25,
+          "lightPreset": "activeDeskSpotLight"
+        },
+        {
+          "id": "desk_gilded",
+          "model": "models/desk_night_ferry.glb",
+          "pos": [
+            3.2,
+            0,
+            -0.8
+          ],
+          "rotYDeg": -18,
+          "status": "waiting"
+        },
+        {
+          "id": "lamp_gilded",
+          "model": "models/lamp_architect_desk.glb",
+          "pos": [
+            2.68,
+            0.74,
+            -0.95
+          ],
+          "rotYDeg": 10,
+          "lightPreset": "activeDeskSpotLight"
+        },
+        {
+          "id": "desk_paused_slot",
+          "model": "models/desk_night_ferry.glb",
+          "pos": [
+            3.6,
+            0,
+            2.4
+          ],
+          "rotYDeg": -30,
+          "status": "paused"
+        },
+        {
+          "id": "lamp_paused_slot",
+          "model": "models/lamp_architect_desk.glb",
+          "pos": [
+            3.1,
+            0.74,
+            2.25
+          ],
+          "rotYDeg": 0,
+          "lightPreset": "pausedDeskLight"
+        },
+        {
+          "id": "nf_arcade",
+          "model": "models/arcade_night_ferry.glb",
+          "pos": [
+            -6.1,
+            0,
+            0.6
+          ],
+          "rotYDeg": 90,
+          "interactive": "launch_game_preview"
+        }
+      ],
+      "wallTextures": [
+        {
+          "id": "nf_pinboard",
+          "texture": "textures/wall_night_ferry_pinboard.png",
+          "pos": [
+            -6.92,
+            1.65,
+            -2.2
+          ],
+          "rotYDeg": 90,
+          "sizeM": [
+            2.4,
+            1.35
+          ]
+        },
+        {
+          "id": "poster_1",
+          "texture": "textures/poster_nf_1.png",
+          "pos": [
+            -6.92,
+            1.75,
+            2.1
+          ],
+          "rotYDeg": 90,
+          "sizeM": [
+            0.75,
+            1
+          ]
+        },
+        {
+          "id": "poster_2",
+          "texture": "textures/poster_nf_2.png",
+          "pos": [
+            -6.92,
+            1.75,
+            3.1
+          ],
+          "rotYDeg": 90,
+          "sizeM": [
+            0.75,
+            1
+          ]
+        },
+        {
+          "id": "poster_3",
+          "texture": "textures/poster_nf_3.png",
+          "pos": [
+            -6.92,
+            1.75,
+            4.1
+          ],
+          "rotYDeg": 90,
+          "sizeM": [
+            0.75,
+            1
+          ]
+        }
+      ]
+    }
+  },
+  "debloatedUiCopyRules": {
+    "statusBadgeMaxWords": 2,
+    "deskTooltipMaxChars": 42,
+    "actionButtonMaxWords": 2,
+    "inboxCardMaxLines": 2,
+    "prohibitFillerProse": true,
+    "examples": {
+      "goodBadges": [
+        "Arbejder",
+        "Venter dig",
+        "På pause",
+        "Klar"
+      ],
+      "goodButtons": [
+        "Send",
+        "Åbn chat",
+        "Godkend",
+        "Pause"
+      ]
+    }
+  },
+  "specialEvents": {
+    "guardianAngels": {
+      "name": "Guardian Angels (Cross-Department Audit Trio)",
+      "frequency": "2-3 random visits per month (unannounced)",
+      "visualConcept": "3 men in sharp dark charcoal/black tailored suits and dark sunglasses stepping out of the brushed-brass elevator or quietly inspecting workstations across Floors 0-5.",
+      "functionalRole": "Autonomous 360° cross-department audit checking all floors/endeavours for pipeline bloat, stale/blocked tasks, unused assets, token/usage leaks, and quality gaps.",
+      "outputContract": {
+        "deliveryLocation": "Concise 1-page audit brief dropped on the user's desk or elevator inbox",
+        "maxBulletsPerFloor": 3,
+        "maxCharsPerBullet": 90,
+        "severityTags": [
+          "BLOAT",
+          "BLOCKED",
+          "COST",
+          "QUALITY"
+        ]
+      }
+    }
+  }
+}

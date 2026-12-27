@@ -1,0 +1,10 @@
+{
+  "grokWebhookUrl": "",
+  "grokWebhookSecretEnv": "ROUTINE_WEBHOOK_SECRET",
+  "workspaceRoot": "",
+  "jukeboxFolder": "",
+  "guardianAngels": {
+    "enabled": true,
+    "visitsPerMonth": 2
+  }
+}
