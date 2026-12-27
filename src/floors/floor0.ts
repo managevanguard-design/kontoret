@@ -1,160 +1,95 @@
 import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
-import { box, mesh } from "../engine/geometry";
-import { loadTexture, resolveProp } from "../engine/assets";
+import { box, mesh, roundedBox, tiledBox } from "../engine/geometry";
+import { loadSlot, loadTexture, resolveSlot } from "../engine/assets";
 import { createJukebox } from "../props/jukebox";
 import { createRoundSofa } from "../props/sofa";
 import { createWashiLantern } from "../props/lantern";
-import { createSportsCoupe } from "../props/car";
 import { createElevator } from "../props/elevator";
 import { createGuardianTrio } from "../props/angels";
+import type { FloorBuild } from "./types";
 
-export interface Floor0Build {
-  group: THREE.Group;
-  spawn: THREE.Vector3;
-  lookAt: THREE.Vector3;
-  jukebox: THREE.Group;
-  elevator: THREE.Group;
-  lantern: THREE.Group;
-  angels: THREE.Group;
-  lights: THREE.Light[];
-  interactives: THREE.Object3D[];
-}
+const WARM = 0xffb86b;
 
-export async function buildFloor0(mats: MaterialLibrary): Promise<Floor0Build> {
+/** Garage and lobby: raw concrete with an empty bay on the left, walnut lounge on the right. Always night. */
+export async function buildFloor0(mats: MaterialLibrary): Promise<FloorBuild> {
   const group = new THREE.Group();
-  group.name = "floor0";
+  const W = 16, D = 11, H = 3.6, B = -D / 2;
+  const put = <T extends THREE.Object3D>(o: T, x: number, y: number, z: number, ry = 0): T => { o.position.set(x, y, z); o.rotation.y = ry; group.add(o); return o; };
+  const slab = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) => put(m === mats.concrete ? tiledBox(w, h, d, mats.concrete) : box(w, h, d, m), x, y, z);
 
-  const W = 16;
-  const D = 11;
-  const H = 3.6;
+  const floor = mesh(new THREE.PlaneGeometry(W, D), mats.floor); floor.rotation.x = -Math.PI / 2; group.add(floor);
+  const ceiling = mesh(new THREE.PlaneGeometry(W, D), mats.concrete); ceiling.rotation.x = Math.PI / 2; ceiling.position.y = H; group.add(ceiling);
+  slab(W, H, 0.2, mats.concrete, 0, H / 2, B); slab(W, H, 0.2, mats.concrete, 0, H / 2, -B);
+  slab(0.2, H, D, mats.concrete, -W / 2, H / 2, 0); slab(0.2, H, D, mats.concrete, W / 2, H / 2, 0);
 
-  const floor = mesh(new THREE.PlaneGeometry(W, D), mats.floor);
-  floor.rotation.x = -Math.PI / 2;
-  group.add(floor);
+  // Garage bay: pillar, heavy beams and a closed gate
+  slab(0.75, H, 0.95, mats.concrete, -1.95, H / 2, -0.9);
+  slab(5.8, 0.6, 0.75, mats.concrete, -5.2, H - 0.3, -0.8);
+  slab(5.8, 0.45, 0.6, mats.concrete, -5.2, H - 0.22, -3.1);
+  slab(0.75, 0.6, 4.4, mats.concrete, -1.95, H - 0.3, -3.4);
+  slab(0.3, H, 4.2, mats.concrete, -1.72, H / 2, -3.4);
+  const gate = new THREE.MeshStandardMaterial({ color: 0x1b1d21, roughness: 0.5, metalness: 0.6 });
+  for (let i = 0; i < 17; i++) slab(4.1, 0.142, 0.05, gate, -5.1, 0.09 + i * 0.152, B + 0.14 + (i % 2) * 0.006);
+  for (const x of [-7.23, -2.97]) slab(0.14, 2.75, 0.12, mats.steel, x, 1.375, B + 0.16);
+  slab(4.5, 0.2, 0.2, mats.steel, -5.1, 2.76, B + 0.18);
 
-  const ceiling = mesh(new THREE.PlaneGeometry(W, D), mats.concrete);
-  ceiling.rotation.x = Math.PI / 2;
-  ceiling.position.y = H;
-  group.add(ceiling);
+  // Cove light along the foot of the bay and across its threshold
+  const cove = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffc98a, emissiveIntensity: 1.7 });
+  const strip = (w: number, d: number, x: number, z: number) => { const s = put(box(w, 0.018, d, cove), x, 0.012, z); s.castShadow = false; };
+  strip(0.03, 4.3, -W / 2 + 0.16, -3.2); strip(0.03, 4.0, -1.9, -3.4); strip(5.4, 0.03, -5.1, -0.42);
 
-  const back = box(W, H, 0.18, mats.walnut);
-  back.position.set(0, H / 2, -D / 2);
-  group.add(back);
+  // Walnut lounge walls in tall panels with shadow gaps
+  const panel = (w: number, x: number, z: number, ry: number) => put(box(w - 0.018, H, 0.06, mats.walnut), x, H / 2, z, ry);
+  for (let i = 0; i < 5; i++) panel(1.12, -0.98 + i * 1.12, B + 0.14, 0);
+  panel(1.0, 7.42, B + 0.14, 0); slab(2.4, H - 2.62, 0.06, mats.walnut, 5.76, H - (H - 2.62) / 2, B + 0.14);
+  for (let i = 0; i < 6; i++) panel(1.25, W / 2 - 0.14, -4.72 + i * 1.25, Math.PI / 2);
+  slab(W / 2 + 1.5, 0.05, 6, new THREE.MeshStandardMaterial({ color: 0x0d0c0b, roughness: 0.95 }), 3.25, H - 0.03, -2.4);
 
-  const front = box(W, H, 0.18, mats.concrete);
-  front.position.set(0, H / 2, D / 2);
-  group.add(front);
+  const elevator = createElevator(mats); put(elevator, 5.72, 0, B + 0.2);
+  const dir = mesh(new THREE.PlaneGeometry(0.62, 0.62), new THREE.MeshStandardMaterial({ map: await loadTexture("textures/wall_elevator_directory_f0_f5.png"), roughness: 0.5, metalness: 0.2 }), { cast: false });
+  put(dir, 4.2, 1.55, B + 0.18);
 
-  const left = box(0.18, H, D, mats.concrete);
-  left.position.set(-W / 2, H / 2, 0);
-  group.add(left);
+  const jukebox = await resolveSlot("jukebox", () => createJukebox(mats));
+  jukebox.userData.interactive = "music_player"; put(jukebox, 0.35, 0, B + 0.52);
 
-  const right = box(0.18, H, D, mats.concrete);
-  right.position.set(W / 2, H / 2, 0);
-  group.add(right);
+  // Lounge island below the lantern
+  const S = { x: 2.7, z: -0.7 };
+  const rug = mesh(new THREE.CircleGeometry(2.1, 72), new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 1 }), { cast: false }); rug.rotation.x = -Math.PI / 2; rug.position.set(S.x, 0.006, S.z); group.add(rug);
+  put(await resolveSlot("sofa", () => createRoundSofa(mats)), S.x, 0, S.z);
+  put(await resolveSlot("lantern", () => createWashiLantern(mats, H - 2.42 - 0.35)), S.x, 2.42, S.z);
+  const colliders: FloorBuild["colliders"] = [[S.x - 1.2, S.x + 1.2, S.z - 1.2, S.z + 1.2], [-2.4, -1.5, -5.5, -0.35], [-0.2, 0.9, B, B + 0.95]];
+  for (const [slot, x, z, ry, r] of [["armchair", 5.6, 0.9, -2.2, 0.45], ["coffee_table", 4.55, 0.35, 0, 0.35], ["plant", 7.3, -4.6, 0, 0.35], ["plant", -1.0, -4.8, 1.2, 0.3]] as const) {
+    const o = await loadSlot(slot); if (!o) continue;
+    put(o, x, 0, z, ry); colliders.push([x - r, x + r, z - r, z + r]);
+  }
 
-  const garageBack = box(5.6, H, 0.16, mats.concrete);
-  garageBack.position.set(-5.1, H / 2, -D / 2 + 0.2);
-  group.add(garageBack);
+  // Command desk: a walnut console with one screen
+  const desk = new THREE.Group(); desk.userData = { interactive: "desk", deskId: "f0_master" };
+  const dp = (o: THREE.Mesh, x: number, y: number, z: number, rx = 0) => { o.position.set(x, y, z); o.rotation.x = rx; desk.add(o); return o; };
+  dp(roundedBox(1.5, 0.05, 0.62, 0.012, mats.walnut), 0, 1.02, 0); dp(box(0.09, 1.0, 0.5, mats.walnut), -0.64, 0.5, 0); dp(box(0.09, 1.0, 0.5, mats.walnut), 0.64, 0.5, 0); dp(box(1.2, 0.03, 0.03, mats.brass), 0, 0.24, 0.12);
+  dp(roundedBox(0.96, 0.56, 0.03, 0.01, mats.obsidian), 0, 1.37, -0.13, -0.12); dp(box(0.06, 0.2, 0.04, mats.obsidian), 0, 1.1, -0.17);
+  const masterScreen = dp(mesh(new THREE.PlaneGeometry(0.92, 0.5175), new THREE.MeshStandardMaterial({ color: 0x050608, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.3 }), { cast: false }), 0, 1.372, -0.107, -0.12);
+  put(desk, 7.1, 0, 2.7, -Math.PI / 2); colliders.push([6.7, 7.9, 1.9, 3.5]);
 
-  const pillar = box(0.7, H, 0.7, mats.concrete);
-  pillar.position.set(-2.15, H / 2, 0.15);
-  group.add(pillar);
+  const angels = createGuardianTrio(mats); put(angels, 5.7, 0, -4.2);
 
-  const lintel = box(5.8, 0.45, 0.7, mats.concrete);
-  lintel.position.set(-5.05, H - 0.22, 0.15);
-  group.add(lintel);
-
-  const walnutPanel = box(6.4, H, 0.08, mats.walnut);
-  walnutPanel.position.set(2.4, H / 2, -D / 2 + 0.14);
-  group.add(walnutPanel);
-
-  const strip = box(5.2, 0.03, 0.06, new THREE.MeshStandardMaterial({
-    color: 0xffb86b,
-    emissive: 0xffb86b,
-    emissiveIntensity: 1.4,
-  }));
-  strip.position.set(-5.1, 0.04, -D / 2 + 0.35);
-  group.add(strip);
-
-  const car = createSportsCoupe(mats);
-  car.position.set(-4.55, 0, -0.35);
-  car.rotation.y = Math.PI / 2;
-  group.add(car);
-
-  const jukebox = await resolveProp("jukebox_lobby", () => createJukebox(mats));
-  jukebox.position.set(0.55, 0, -4.55);
-  group.add(jukebox);
-
-  const sofa = await resolveProp("sofa_round_lobby", () => createRoundSofa(mats));
-  sofa.position.set(2.55, 0, -0.15);
-  group.add(sofa);
-
-  const lantern = await resolveProp("lamp_washi_lantern", () => createWashiLantern(mats));
-  lantern.position.set(2.55, 1.55, -0.15);
-  group.add(lantern);
-
-  const elevator = createElevator(mats);
-  elevator.position.set(5.15, 0, -4.85);
-  group.add(elevator);
-
-  const directoryTex = await loadTexture("textures/wall_elevator_directory_f0_f5.png");
-  const directory = mesh(
-    new THREE.PlaneGeometry(0.78, 0.78),
-    new THREE.MeshStandardMaterial({ map: directoryTex, roughness: 0.55, metalness: 0.1 }),
-    { cast: false },
-  );
-  directory.position.set(5.15, 1.55, -D / 2 + 0.2);
-  group.add(directory);
-
-  const angels = createGuardianTrio(mats);
-  angels.position.set(6.4, 0, -3.6);
-  group.add(angels);
-
-  const lights: THREE.Light[] = [];
-
-  const lanternLight = new THREE.PointLight(0xffb86b, 6.4, 9.5, 2);
-  lanternLight.position.set(2.55, 2.2, -0.15);
-  lanternLight.castShadow = true;
-  lanternLight.shadow.mapSize.set(1024, 1024);
-  group.add(lanternLight);
-  lights.push(lanternLight);
-
-  const jukeLight = new THREE.PointLight(0xffa94d, 3.4, 5.2, 2);
-  jukeLight.position.set(0.55, 1.2, -4.05);
-  group.add(jukeLight);
-  lights.push(jukeLight);
-
-  const garageFill = new THREE.PointLight(0xffb86b, 2.2, 8, 2);
-  garageFill.position.set(-5.1, 0.55, -4.4);
-  group.add(garageFill);
-  lights.push(garageFill);
-
-  const garageKey = new THREE.SpotLight(0xffc48a, 7.2, 12, 0.95, 0.45, 2);
-  garageKey.position.set(-3.8, 3.15, 1.8);
-  garageKey.target.position.set(-4.55, 0.45, -0.35);
-  garageKey.castShadow = true;
-  group.add(garageKey);
-  group.add(garageKey.target);
-  lights.push(garageKey);
-
-  const elevatorWash = new THREE.SpotLight(0xffb86b, 4.2, 8, 0.5, 0.5, 2);
-  elevatorWash.position.set(4.9, 3.15, -3.2);
-  elevatorWash.target.position.set(5.15, 1.2, -4.85);
-  group.add(elevatorWash);
-  group.add(elevatorWash.target);
-  lights.push(elevatorWash);
+  const light = <T extends THREE.Light>(l: T, x: number, y: number, z: number): T => { l.position.set(x, y, z); group.add(l); return l; };
+  const spot = (i: number, dist: number, ang: number, from: [number, number, number], to: [number, number, number], shadow = false) => {
+    const s = light(new THREE.SpotLight(WARM, i, dist, ang, 0.7, 2), ...from); s.target.position.set(...to); group.add(s.target);
+    if (shadow) { s.castShadow = true; s.shadow.mapSize.set(1024, 1024); s.shadow.bias = -0.0005; s.shadow.normalBias = 0.02; }
+    return s;
+  };
+  const lamp = light(new THREE.PointLight(WARM, 34, 12, 2), S.x, 2.02, S.z); lamp.castShadow = true; lamp.shadow.mapSize.set(1024, 1024); lamp.shadow.bias = -0.002; lamp.shadow.normalBias = 0.03; lamp.shadow.radius = 5;
+  light(new THREE.PointLight(0xffa552, 3.2, 4.5, 2), 0.35, 1.0, B + 1.5);
+  spot(26, 6, 0.55, [5.72, 3.4, -3.3], [5.72, 1.0, B], true);
+  light(new THREE.PointLight(0xffc48a, 3.4, 5, 2), -7.1, 0.75, -3.2); light(new THREE.PointLight(0xffc48a, 3.4, 5, 2), -2.7, 0.75, -3.4); light(new THREE.PointLight(0xffc48a, 3, 5, 2), -5.1, 0.8, 0.5);
+  spot(16, 6, 0.7, [-5.1, 3.1, -2.2], [-5.1, 1.2, B]);
+  for (const x of [-0.6, 1.9, 3.7]) spot(10, 5, 0.6, [x, 3.45, B + 1.1], [x, 0.8, B]); // wash down the walnut
+  spot(9, 5, 0.5, [6.3, 3.4, 2.7], [7.1, 1.0, 2.7]);
 
   return {
-    group,
-    spawn: new THREE.Vector3(-1.4, 1.65, 3.4),
-    lookAt: new THREE.Vector3(2.2, 1.3, -1.2),
-    jukebox,
-    elevator,
-    lantern,
-    angels,
-    lights,
-    interactives: [jukebox, elevator],
+    group, spawn: new THREE.Vector3(-2.6, 1.65, 4.4), lookAt: new THREE.Vector3(1.6, 1.25, -2.4), shot: { from: new THREE.Vector3(-0.9, 1.5, 4.7), to: new THREE.Vector3(0.15, 1.35, -2.6) },
+    bounds: [-7.6, 7.6, -5.1, 5.1], colliders, elevator, angels, jukebox, desks: [], masterScreen, pinboard: null, interactives: [jukebox, elevator, desk],
   };
 }

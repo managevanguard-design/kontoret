@@ -13,3 +13,11 @@ claude-bridge/**/*
 !claude-bridge/README.md
 .env
 .env.local
+departments/
+guardian/
+local/
+jukebox/
+grok-bridge/**/*
+!grok-bridge/.gitkeep
+kontoret-state.json
+kontoret-memory.json

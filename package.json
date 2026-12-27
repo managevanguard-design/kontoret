@@ -1,7 +1,7 @@
 {
   "name": "kontoret",
   "productName": "Kontoret",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Kontoret 3D — lokal Electron-app for Etage 0 (Garage & Lobby) og Etage 1 (Night Ferry Games).",
   "author": "Kontoret",
   "private": true,
@@ -13,7 +13,8 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "electron:dev": "node scripts/electron-dev.mjs",
     "build:win": "npm run build && electron-builder --win nsis portable --x64",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p electron/tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p electron/tsconfig.json",
+    "test": "node scripts/test-control.mjs"
   },
   "build": {
     "appId": "design.vanguard.kontoret",
@@ -24,27 +25,22 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "public/assets/**/*",
-      "grok-bridge/**/*",
-      "claude-bridge/**/*",
-      "kontoret.config.example.json",
-      "KONTORET_MASTER_CONTEXT_FOR_CLAUDE.md"
-    ],
-    "extraResources": [
-      {
-        "from": "public/assets",
-        "to": "assets"
-      }
+      "!**/*.map",
+      "kontoret.config.example.json"
     ],
     "win": {
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "Kontoret-${version}-${os}-${arch}.${ext}"

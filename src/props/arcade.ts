@@ -7,9 +7,8 @@ export function createArcade(mats: MaterialLibrary): THREE.Group {
   g.name = "arcade_night_ferry";
   g.userData.interactive = "arcade";
 
-  const body = roundedBox(0.68, 1.62, 0.7, 0.02, mats.obsidian);
-  body.rotation.x = Math.PI / 2;
-  body.position.y = 0.84;
+  const body = roundedBox(0.66, 1.62, 0.5, 0.02, mats.obsidian);
+  body.position.set(0, 0.84, -0.08);
   g.add(body);
 
   const sideL = box(0.03, 1.7, 0.74, mats.walnut, "arcade_walnut_side_L");

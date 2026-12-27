@@ -82,7 +82,7 @@ export async function loadMaterials(assetRoot: string): Promise<MaterialLibrary>
     brass: pbrMaterial(brass, { metalness: 0.92, normalScale: 0.35, color: 0xffe2b0 }),
     floor: pbrMaterial(floor, { metalness: 0.05, normalScale: 0.5 }),
     leather: new THREE.MeshPhysicalMaterial({
-      color: 0x2a221c,
+      color: 0x3d2c20,
       roughness: 0.48,
       metalness: 0.04,
       sheen: 0.55,

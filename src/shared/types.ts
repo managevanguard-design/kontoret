@@ -1,0 +1,107 @@
+import type { Runner } from "./registry";
+
+export const SCHEMA = "1.1.0";
+export type Lamp = "off" | "warm" | "amber_pulse" | "soft_white";
+export type TaskStatus =
+  | "queued" | "running" | "waiting_owner" | "cooldown_hold"
+  | "ready_approval" | "done" | "failed" | "cancelled";
+export type ApprovalKind = "publish" | "pricing" | "external_message" | "spend";
+
+export interface Approval {
+  required: boolean;
+  kind: ApprovalKind | null;
+  title?: string;
+  status: "pending" | "approved" | "rejected" | null;
+}
+
+/** Something a runner needs an answer to before it can go on */
+export interface Ask {
+  id: string;
+  kind: "permission" | "question";
+  title: string;
+  detail: string;
+  options?: string[];
+  /** False when the action must be asked about every time */
+  canAlways?: boolean;
+}
+
+export interface Task {
+  id: string;
+  deskId: string;
+  runner: Runner;
+  agent: string;
+  workspacePath: string;
+  prompt: string;
+  status: TaskStatus;
+  holdReason: "cooldown" | null;
+  grokEligible: boolean;
+  routedFrom: Runner | null;
+  parallelGroup: string | null;
+  sessionId: string | null;
+  approval: Approval;
+  resultFiles: string[];
+  summary: string;
+  /** The runner's last full answer, shown only when it is opened */
+  reply?: string;
+  /** A finished delivery the owner has not looked at yet */
+  unseen?: boolean;
+  createdBy: "owner" | Runner;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunnerView {
+  state: "idle" | "working" | "waiting";
+  lamp: Lamp;
+  badge: string;
+  taskId: string | null;
+  summary: string;
+}
+
+export interface DeskView {
+  id: string;
+  floor: number;
+  title: string;
+  project: string;
+  kind: string;
+  bridges: Runner[];
+  workspacePath: string;
+  defaultRunner: Runner | null;
+  defaultAgent: string | null;
+  state: "working" | "waiting" | "paused";
+  lamp: Lamp;
+  badge: string;
+  summary: string;
+  runners: Record<Runner, RunnerView>;
+  activeTaskIds: string[];
+  updatedAt: string;
+}
+
+export interface Finding { floor: number; deskId: string; code: string; text: string }
+
+export interface KontoretState {
+  schemaVersion: string;
+  revision: number;
+  updatedAt: string;
+  writer: "electron";
+  claude: {
+    installed: boolean; loggedIn: boolean | null; cooldown: boolean; cooldownSince: string | null;
+    resetsAt: string | null; runningTaskIds: string[]; queued: number;
+  };
+  grok: { transport: "webhook" | "drive"; webhookConfigured: boolean; activeTasks: number };
+  localPc: { openTasks: number };
+  floors: { floor: number; id: string; label: string }[];
+  desks: Record<string, DeskView>;
+  approvals: { id: string; taskId: string; deskId: string; floor: number; kind: string; title: string; status: "pending"; createdAt: string }[];
+  guardian: { lastVisitAt: string | null; briefPath: string; openFindings: number };
+}
+
+/** What a desk card shows on top of the state file */
+export interface DeskDetail { tasks: Task[]; asks: Record<string, Ask>; grokFiles: string[] }
+
+const RANK: Record<Lamp, number> = { soft_white: 3, amber_pulse: 2, warm: 1, off: 0 };
+export const topLamp = (l: Lamp[]): Lamp => l.reduce<Lamp>((a, b) => (RANK[b] > RANK[a] ? b : a), "off");
+export const clamp = (t: string, n = 42): string => {
+  const s = t.replace(/\s+/g, " ").trim();
+  return s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`;
+};

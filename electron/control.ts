@@ -1,0 +1,467 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ACTIVE_FLOORS, BRIDGES, DESKS, FLOORS, deskById, floorId, type DeskDef, type Runner } from "../src/shared/registry";
+import { SCHEMA, clamp, topLamp, type Approval, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type RunnerView, type Task } from "../src/shared/types";
+import { ClaudeRun, findClaude, loggedIn, splitReply, type RunResult } from "./claudeRunner";
+import { inside, listDir, readJson, writeAtomic, writeJson } from "./files";
+import { audit, writeAudit } from "./guardianAudit";
+
+export interface ControlConfig {
+  grokWebhookUrl: string;
+  grokWebhookSecret: string;
+  claudeBin: string;
+  claudeMaxTurns: number;
+  driveSyncRoot: string;
+  autoHandoffToClaude: boolean;
+  projectWorkspaces: Record<string, string>;
+  gamesRoot: string;
+}
+export interface ControlHost {
+  emit: (state: KontoretState) => void;
+  openPath: (p: string) => Promise<unknown>;
+  notify: (title: string, body: string) => void;
+}
+interface ExternalStatus { state?: string; summary?: string; updatedAt?: string; assets?: unknown; taskId?: string; lamp?: string; approval?: { required?: boolean; kind?: string; title?: string } }
+interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number }
+
+const OPEN: Task["status"][] = ["queued", "running", "waiting_owner", "cooldown_hold", "ready_approval"];
+const KINDS: ApprovalKind[] = ["publish", "pricing", "external_message", "spend"];
+const GROK_WORK = /research|undersøg|find|tekst|seo|analyse|brief|billede|visual|grafik|asset|symbol|plakat|mockup|render|qa/i;
+const NOT_GROK = /build|byg|git|commit|test|kode|refaktor|exe|matematik/i;
+const FILES = /\.(png|jpe?g|webp|glb|pdf|md|json)$/i;
+const RETRY = 15 * 60_000;
+const now = () => new Date().toISOString();
+const sleepUntil = (iso: string | null) => (iso ? Date.parse(iso) + 30_000 : Date.now() + RETRY);
+
+/** The only writer of kontoret-state.json and tasks.json. Knows nothing about Electron, so it can be tested alone. */
+export class Control {
+  private tasks: Task[] = [];
+  private asks = new Map<string, Ask>();
+  private runs = new Map<string, ClaudeRun>();
+  private ext = new Map<string, ExternalStatus>();
+  private broken = new Set<string>();
+  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0 };
+  private revision = 0;
+  private bin: string | null = null;
+  private login: boolean | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private stateTimer: NodeJS.Timeout | null = null;
+  private lastState: KontoretState | null = null;
+  private lastTasks = new Map<number, string>();
+  private spaces = new Map<string, string>();
+  private closing = false;
+
+  constructor(readonly root: string, private cfg: ControlConfig, private host: ControlHost) {}
+
+  get grokDir(): string { return path.join(this.cfg.driveSyncRoot || this.root, "grok-bridge"); }
+  private deptFile(floor: number): string { return path.join(this.root, "departments", floorId(floor), "tasks.json"); }
+
+  async start(): Promise<void> {
+    for (const f of ACTIVE_FLOORS) for (const w of ["claude", "grok"]) fs.mkdirSync(path.join(path.dirname(this.deptFile(f)), "inbox", w), { recursive: true });
+    for (const d of ["claude-bridge", "local", "guardian"]) fs.mkdirSync(path.join(this.root, d), { recursive: true });
+    fs.mkdirSync(path.join(this.grokDir, "outbox"), { recursive: true });
+    this.memory = { ...this.memory, ...readJson<Partial<Memory>>(path.join(this.root, "kontoret-memory.json")) };
+    this.revision = readJson<KontoretState>(path.join(this.root, "kontoret-state.json"))?.revision ?? 0;
+    for (const f of ACTIVE_FLOORS) {
+      for (const t of readJson<{ tasks: Task[] }>(this.deptFile(f))?.tasks ?? []) {
+        if (!deskById(t.deskId)) continue;
+        t.runner ??= deskById(t.deskId)!.defaultRunner ?? "claude";
+        // Nothing was running while the app was closed: pick the work up again
+        if (t.runner === "claude" && (t.status === "running" || (t.status === "waiting_owner" && !t.unseen))) t.status = "queued";
+        this.tasks.push(t);
+      }
+    }
+    for (const d of DESKS) for (const w of ["claude", "grok"] as const) this.readStatus(w, d.id, false);
+    this.readInbox();
+    this.bin = findClaude(this.cfg.claudeBin);
+    this.save();
+    if (this.bin) this.login = await loggedIn(this.bin);
+    this.save();
+    this.timer = setInterval(() => this.tick(), 20_000);
+    this.tick();
+  }
+
+  stop(): void {
+    this.closing = true;
+    if (this.timer) clearInterval(this.timer);
+    for (const r of this.runs.values()) r.kill();
+    if (this.stateTimer) { clearTimeout(this.stateTimer); this.write(); }
+  }
+
+  /* ---------- what the window asks for ---------- */
+
+  create(deskId: string, prompt: string, runners: Runner[]): { ok: boolean; taskIds: string[]; error?: string } {
+    const desk = deskById(deskId), list = [...new Set(runners)].filter((r) => BRIDGES.includes(r)).slice(0, 2), text = prompt.trim().slice(0, 4000);
+    if (!desk || desk.kind !== "project" || !list.length) return { ok: false, taskIds: [], error: "Ukendt bord" };
+    if (!text && !list.every((r) => r === "local_pc")) return { ok: false, taskIds: [], error: "Skriv en opgave" };
+    const group = list.length > 1 ? `pg_${this.stamp()}_${deskId}` : null;
+    // Writing to somebody again means their last answer has been read
+    for (const t of this.tasks) if (t.deskId === deskId && t.unseen && t.status === "done" && list.includes(t.runner)) t.unseen = false;
+    const made = list.map((r) => this.add(desk, r, text, group));
+    if (list.includes("claude")) writeAtomic(path.join(this.root, "claude-bridge", deskId, "note.md"), text);
+    this.save(); this.tick();
+    return { ok: true, taskIds: made.map((t) => t.id) };
+  }
+
+  reroute(taskId: string, runner: Runner): { ok: boolean } {
+    const t = this.find(taskId);
+    if (!t || !BRIDGES.includes(runner) || !["queued", "cooldown_hold", "failed"].includes(t.status)) return { ok: false };
+    t.routedFrom = t.runner; t.sessionId = null;
+    this.assign(t, runner);
+    this.save(); this.tick();
+    return { ok: true };
+  }
+
+  answer(taskId: string, askId: string, a: { yes: boolean; always?: boolean; choice?: string }): { ok: boolean } {
+    return { ok: this.runs.get(taskId)?.answer(askId, a) ?? false };
+  }
+
+  cancel(taskId: string): { ok: boolean } {
+    const t = this.find(taskId);
+    if (!t || !OPEN.includes(t.status)) return { ok: false };
+    this.runs.get(taskId)?.stop();
+    this.patch(t, { status: "cancelled", summary: "Stoppet", unseen: false });
+    if (t.runner === "grok") fs.rmSync(path.join(this.grokDir, "outbox", `${t.id}.json`), { force: true });
+    return { ok: true };
+  }
+
+  /** The owner has seen a delivery, or finished a job on this computer */
+  seen(taskId: string): { ok: boolean } {
+    const t = this.find(taskId);
+    if (!t || this.runs.has(taskId)) return { ok: false };
+    if (t.runner === "local_pc" || t.status === "waiting_owner") this.patch(t, { status: "done", summary: "Færdig", unseen: false });
+    else this.patch(t, { unseen: false });
+    return { ok: true };
+  }
+
+  decide(taskId: string, decision: "approved" | "rejected"): { ok: boolean } {
+    const t = this.find(taskId);
+    if (!t || t.status !== "ready_approval") return { ok: false };
+    t.approval.status = decision;
+    this.patch(t, { status: "done", unseen: false, summary: decision === "approved" ? "Godkendt" : "Afvist" });
+    if (t.runner === "grok") writeJson(path.join(this.grokDir, t.deskId, "decisions", `${t.id}.json`), { taskId: t.id, decision, at: now() });
+    if (t.runner === "claude") {
+      const what = t.approval.title || t.approval.kind;
+      this.create(t.deskId, decision === "approved" ? `Peter har godkendt: ${what}. Udfør netop det nu.` : `Peter har afvist: ${what}. Gør det ikke. Foreslå noget andet.`, ["claude"]);
+    }
+    return { ok: true };
+  }
+
+  handoff(deskId: string): { ok: boolean } {
+    const files = this.grokFiles(deskId);
+    if (!files.length) return { ok: false };
+    return this.create(deskId, `Nye filer fra Grok ligger i ./_incoming/grok: ${files.slice(-6).map((f) => path.basename(f)).join(", ")}. Kig på dem, og læg dem ind i projektet, hvor de passer.`, ["claude"]);
+  }
+
+  async openFolder(deskId: string): Promise<{ ok: boolean }> {
+    const d = deskById(deskId);
+    if (!d || d.kind !== "project") return { ok: false };
+    await this.host.openPath(this.workspace(d));
+    return { ok: true };
+  }
+
+  detail(deskId: string): DeskDetail {
+    const tasks = this.tasks.filter((t) => t.deskId === deskId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 12);
+    return { tasks, asks: Object.fromEntries(tasks.flatMap((t) => (this.asks.has(t.id) ? [[t.id, this.asks.get(t.id)!]] : []))), grokFiles: this.grokFiles(deskId) };
+  }
+
+  guardian(trigger: string): { findings: Finding[] } {
+    const state = this.build(), all = audit({ state, tasks: this.tasks, broken: [...this.broken] });
+    writeAudit(this.root, all, trigger);
+    this.memory.lastVisitAt = now(); this.memory.findings = all.length;
+    this.remember(); this.save();
+    return { findings: all };
+  }
+
+  state(): KontoretState { return this.lastState ?? this.build(); }
+
+  async recheck(): Promise<void> {
+    this.bin = findClaude(this.cfg.claudeBin);
+    this.login = this.bin ? await loggedIn(this.bin) : null;
+    this.save(); this.tick();
+  }
+
+  /* ---------- what arrives as files ---------- */
+
+  onFile(source: "claude" | "grok" | "inbox", file: string): void {
+    if (source === "inbox") return this.readInbox();
+    const base = source === "grok" ? this.grokDir : path.join(this.root, "claude-bridge");
+    if (!inside(base, file)) return;
+    const [deskId, ...rest] = path.relative(base, file).split(path.sep);
+    if (!deskById(deskId) || rest.length !== 1) return;
+    if (rest[0] === "status.json") this.readStatus(source, deskId, true);
+    else if (source === "grok" && FILES.test(rest[0])) this.takeGrokFile(deskId, file, this.newestGrok(deskId));
+  }
+
+  private readStatus(who: "claude" | "grok", deskId: string, live: boolean): void {
+    const dir = path.join(who === "grok" ? this.grokDir : path.join(this.root, "claude-bridge"), deskId), file = path.join(dir, "status.json");
+    if (!fs.existsSync(file)) return;
+    const s = readJson<ExternalStatus>(file), key = `${who}:${deskId}`;
+    if (!s || typeof s !== "object") { this.broken.add(deskId); return; }
+    this.broken.delete(deskId);
+    this.ext.set(key, s);
+    if (who === "grok") {
+      const t = (s.taskId ? this.find(s.taskId) : undefined) ?? this.newestGrok(deskId);
+      if (t && t.runner === "grok" && t.deskId === deskId && OPEN.includes(t.status) && Date.parse(s.updatedAt ?? "") >= Date.parse(t.createdAt)) {
+        const assets = (Array.isArray(s.assets) ? s.assets : []).filter((a): a is string => typeof a === "string");
+        for (const a of assets) this.takeGrokFile(deskId, path.join(dir, path.basename(a)), t);
+        const ap = this.approval(s.approval), finished = s.state === "waiting" || s.state === "idle" || s.state === "done";
+        this.patch(t, { summary: clamp(s.summary || t.summary), ...(finished ? { status: ap.required ? "ready_approval" : "done", approval: ap, unseen: true } : { status: "running" }) });
+        if (finished) {
+          this.host.notify(deskById(deskId)!.title, t.summary);
+          if (this.cfg.autoHandoffToClaude && t.resultFiles.length && live) this.handoff(deskId);
+        }
+      }
+    }
+    this.save();
+  }
+
+  /** Copies a delivery into the project's own incoming folder. Only the file name is taken from the other side. */
+  private takeGrokFile(deskId: string, file: string, t?: Task): void {
+    const desk = deskById(deskId)!, name = path.basename(file);
+    if (!t || !FILES.test(name) || name === "status.json" || !fs.existsSync(file)) return;
+    const rel = path.join("_incoming", "grok", t.id, name), to = path.join(this.workspace(desk), rel);
+    try { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(file, to); } catch { return; } // still being synced: the next event brings it
+    const shown = rel.split(path.sep).join("/");
+    if (!t.resultFiles.includes(shown)) t.resultFiles.push(shown);
+    this.save();
+  }
+
+  /** Claude and Grok suggest tasks as files. They start only when the owner sends them. */
+  private readInbox(): void {
+    for (const f of ACTIVE_FLOORS) for (const w of ["claude", "grok"] as const) {
+      const dir = path.join(path.dirname(this.deptFile(f)), "inbox", w);
+      for (const e of listDir(dir)) {
+        if (!e.isFile() || !e.name.endsWith(".json")) continue;
+        const file = path.join(dir, e.name), j = readJson<Partial<Task>>(file), desk = j?.deskId ? deskById(j.deskId) : undefined;
+        if (!j) continue; // half written
+        if (desk && desk.floor === f && desk.kind === "project" && typeof j.prompt === "string" && j.prompt.trim()) {
+          const t = this.add(desk, BRIDGES.includes(j.runner as Runner) ? (j.runner as Runner) : w, j.prompt.trim().slice(0, 4000), null);
+          Object.assign(t, { createdBy: w, status: "waiting_owner", unseen: true, summary: clamp(`Forslag: ${t.prompt}`) });
+        }
+        fs.rmSync(file, { force: true });
+        this.save();
+      }
+    }
+  }
+
+  /** The owner says yes to a task that a runner suggested */
+  accept(taskId: string): { ok: boolean } {
+    const t = this.find(taskId);
+    if (!t || t.createdBy === "owner" || t.status !== "waiting_owner") return { ok: false };
+    t.createdBy = "owner";
+    this.assign(t, t.runner); this.save(); this.tick();
+    return { ok: true };
+  }
+
+  /* ---------- the queue ---------- */
+
+  private add(desk: DeskDef, runner: Runner, prompt: string, group: string | null): Task {
+    const base = `t_${this.stamp()}_${desk.id}`;
+    let id = base; for (let i = 2; this.find(id); i++) id = `${base}_${i}`;
+    const t: Task = {
+      id, deskId: desk.id, runner, agent: "", workspacePath: this.workspace(desk), prompt, status: "queued", holdReason: null,
+      grokEligible: GROK_WORK.test(prompt) && !NOT_GROK.test(prompt), routedFrom: null, parallelGroup: group, sessionId: null,
+      approval: this.approval(), resultFiles: [], summary: clamp(prompt || "Egen opgave"), createdBy: "owner", createdAt: now(), updatedAt: now(),
+    };
+    this.tasks.push(t); this.assign(t, runner);
+    return t;
+  }
+
+  private assign(t: Task, runner: Runner): void {
+    const desk = deskById(t.deskId)!;
+    t.runner = runner; t.holdReason = null; t.unseen = false; t.updatedAt = now(); t.status = "queued";
+    t.agent = runner === "claude" ? "Claude Code" : runner === "grok" ? desk.defaultAgent ?? "Grok Bot" : "Peter";
+    if (runner === "local_pc") { t.status = "waiting_owner"; void this.host.openPath(this.workspace(desk)); }
+    if (runner === "grok") void this.sendGrok(t, desk);
+  }
+
+  private async sendGrok(t: Task, desk: DeskDef): Promise<void> {
+    const payload = {
+      deskId: desk.id, floor: desk.floor, project: desk.project, prompt: t.prompt, replyFolder: `Kontoret/grok-bridge/${desk.id}/`,
+      workspacePath: `departments/${floorId(desk.floor)}/projects/${desk.folder}/`, runner: "grok", taskId: t.id, agent: t.agent, sentAt: now(),
+    };
+    let ok = false;
+    if (this.cfg.grokWebhookUrl) {
+      try {
+        const res = await fetch(this.cfg.grokWebhookUrl, {
+          method: "POST", signal: AbortSignal.timeout(20_000), body: JSON.stringify(payload),
+          headers: { "Content-Type": "application/json", ...(this.cfg.grokWebhookSecret ? { Authorization: `Bearer ${this.cfg.grokWebhookSecret}` } : {}) },
+        });
+        ok = res.ok;
+      } catch { ok = false; }
+    }
+    if (!OPEN.includes(t.status) || t.runner !== "grok") return;
+    if (!ok) writeJson(path.join(this.grokDir, "outbox", `${t.id}.json`), payload);
+    if (t.status === "queued") this.patch(t, ok ? { status: "running" } : { summary: "Sendt via Drive" });
+  }
+
+  private tick(): void {
+    if (this.closing) return;
+    this.readInbox();
+    if (this.memory.cooldownSince) {
+      if (Date.now() < this.memory.retryAt) return;
+      Object.assign(this.memory, { cooldownSince: null, resetsAt: null, retryAt: 0 });
+      for (const t of this.tasks) if (t.status === "cooldown_hold") { t.status = "queued"; t.holdReason = null; }
+      this.remember(); this.save();
+    }
+    if (!this.bin || this.login === false) return;
+    // One at a time saves usage. A run that waits for the owner does not hold up the next one.
+    if ([...this.runs.values()].some((r) => !r.asking)) return;
+    const busy = new Set([...this.runs.keys()].map((id) => this.find(id)?.deskId));
+    const next = this.tasks.find((t) => t.runner === "claude" && t.status === "queued" && !busy.has(t.deskId));
+    if (next) this.run(next);
+  }
+
+  private run(t: Task): void {
+    const desk = deskById(t.deskId)!, cwd = this.workspace(desk), always = this.memory.always[t.deskId] ?? [];
+    fs.mkdirSync(path.join(cwd, "out"), { recursive: true });
+    this.patch(t, { status: "running", workspacePath: cwd });
+    const run: ClaudeRun = new ClaudeRun({
+      bin: this.bin!, cwd, prompt: t.prompt, sessionId: this.memory.sessions[t.deskId] ?? null, maxTurns: this.cfg.claudeMaxTurns,
+      allow: always, addDirs: [], dataDir: path.join(this.root, "claude-bridge", t.deskId),
+    }, {
+      onSession: (id) => { t.sessionId = id; },
+      onText: (x) => { t.reply = x.slice(0, 6000); this.patch(t, { summary: clamp(x) }); },
+      onAsk: (a) => { this.asks.set(t.id, a); this.patch(t, { status: "waiting_owner" }); this.host.notify(desk.title, a.title); setImmediate(() => this.tick()); },
+      onAskGone: () => { this.asks.delete(t.id); if (t.status === "waiting_owner") this.patch(t, { status: "running" }); },
+      onDone: (r) => {
+        this.runs.delete(t.id); this.asks.delete(t.id);
+        if (run.allowed.length) this.memory.always[t.deskId] = [...new Set([...(this.memory.always[t.deskId] ?? []), ...run.allowed])];
+        if (!this.closing) this.finished(t, desk, r);
+      },
+    });
+    this.runs.set(t.id, run);
+  }
+
+  private finished(t: Task, desk: DeskDef, r: RunResult): void {
+    if (r.sessionId && !r.lostSession) this.memory.sessions[t.deskId] = r.sessionId;
+    if (t.status === "cancelled") { /* the owner stopped it */ }
+    else if (r.lostSession) { delete this.memory.sessions[t.deskId]; t.status = "queued"; }
+    else if (r.cooldown) {
+      this.memory.cooldownSince ??= now(); this.memory.resetsAt = r.resetsAt; this.memory.retryAt = sleepUntil(r.resetsAt);
+      for (const q of this.tasks) if (q.runner === "claude" && (q === t || q.status === "queued")) Object.assign(q, { status: "cooldown_hold", holdReason: "cooldown", summary: clamp(q.prompt), reply: undefined, updatedAt: now() });
+      this.host.notify("Claude holder pause", "Køen bliver liggende og fortsætter selv.");
+    } else if (r.outOfTurns) this.patch(t, { status: "done", unseen: true, summary: "Nåede ikke det hele. Skriv: fortsæt" });
+    else if (!r.ok) { t.reply = r.text.slice(0, 2000); this.patch(t, { status: "failed", summary: clamp(r.text || "Fejlede"), unseen: true }); }
+    else {
+      const s = splitReply(r.text), ap = s.approval ? this.approval({ required: true, ...s.approval }) : this.approval();
+      t.reply = s.text.slice(0, 6000);
+      this.patch(t, { status: ap.required ? "ready_approval" : "done", approval: ap, unseen: true, summary: clamp(s.needs || s.summary || s.text) });
+      this.host.notify(desk.title, t.summary);
+    }
+    this.remember(); this.save();
+    setImmediate(() => this.tick());
+  }
+
+  /* ---------- state ---------- */
+
+  private build(): KontoretState {
+    const cool = Boolean(this.memory.cooldownSince), desks: Record<string, DeskView> = {};
+    const views = DESKS.filter((d) => ACTIVE_FLOORS.includes(d.floor)).map((d) => this.view(d, cool));
+    for (const v of views) desks[v.id] = v;
+    const open = (r: Runner) => this.tasks.filter((t) => t.runner === r && OPEN.includes(t.status));
+    return {
+      schemaVersion: SCHEMA, revision: this.revision, updatedAt: now(), writer: "electron",
+      claude: { installed: Boolean(this.bin), loggedIn: this.login, cooldown: cool, cooldownSince: this.memory.cooldownSince, resetsAt: this.memory.resetsAt, runningTaskIds: [...this.runs.keys()], queued: open("claude").filter((t) => t.status === "queued" || t.status === "cooldown_hold").length },
+      grok: { transport: this.cfg.grokWebhookUrl ? "webhook" : "drive", webhookConfigured: Boolean(this.cfg.grokWebhookUrl), activeTasks: open("grok").length },
+      localPc: { openTasks: open("local_pc").length },
+      floors: FLOORS.map((f) => ({ ...f })), desks,
+      approvals: this.tasks.filter((t) => t.status === "ready_approval").map((t) => ({ id: `apr_${t.id}`, taskId: t.id, deskId: t.deskId, floor: deskById(t.deskId)!.floor, kind: t.approval.kind ?? "publish", title: t.approval.title || t.summary, status: "pending" as const, createdAt: t.updatedAt })),
+      guardian: { lastVisitAt: this.memory.lastVisitAt, briefPath: "guardian/audit-latest.md", openFindings: this.memory.findings },
+    };
+  }
+
+  private view(d: DeskDef, cool: boolean): DeskView {
+    const mine = this.tasks.filter((t) => t.deskId === d.id), live = mine.filter((t) => OPEN.includes(t.status));
+    const runners = Object.fromEntries(BRIDGES.map((r) => [r, this.runnerView(d.id, r, mine, cool)])) as Record<Runner, RunnerView>;
+    const lamp = topLamp(BRIDGES.map((r) => runners[r].lamp)), top = BRIDGES.map((r) => runners[r]).find((r) => r.lamp === lamp && lamp !== "off");
+    const shared = live.some((t) => t.runner === "claude") && live.some((t) => t.runner === "local_pc");
+    const last = [...mine].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    return {
+      id: d.id, floor: d.floor, title: d.title, project: d.project, kind: d.kind, bridges: [...BRIDGES], workspacePath: d.kind === "project" ? this.workspace(d) : "",
+      defaultRunner: d.defaultRunner, defaultAgent: d.defaultAgent, state: lamp === "warm" ? "working" : lamp === "off" ? "paused" : "waiting", lamp,
+      badge: shared ? "Delt mappe" : top?.badge ?? "Ledig", summary: top?.summary || last?.summary || "", runners, activeTaskIds: live.map((t) => t.id), updatedAt: last?.updatedAt ?? "",
+    };
+  }
+
+  private runnerView(deskId: string, r: Runner, mine: Task[], cool: boolean): RunnerView {
+    const l = mine.filter((t) => t.runner === r), rank = (t: Task) => (t.status === "ready_approval" ? 5 : t.status === "waiting_owner" ? 4 : t.status === "running" ? 3 : OPEN.includes(t.status) ? 2 : t.unseen ? 1 : 0);
+    const t = l.filter((x) => rank(x) > 0).sort((a, b) => rank(b) - rank(a) || b.updatedAt.localeCompare(a.updatedAt))[0];
+    const v = (state: RunnerView["state"], lamp: RunnerView["lamp"], badge: string): RunnerView => ({ state, lamp, badge, taskId: t?.id ?? null, summary: this.asks.get(t?.id ?? "")?.title ?? t?.summary ?? "" });
+    if (t) {
+      if (t.status === "ready_approval") return v("waiting", "soft_white", "Klar");
+      if (t.status === "waiting_owner") return v("waiting", "amber_pulse", "Venter dig");
+      if (t.status === "running") return v("working", "warm", "Arbejder");
+      if (t.status === "cooldown_hold" || (r === "claude" && cool)) return v("waiting", "amber_pulse", "Claude pause");
+      if (t.status === "queued") return v("waiting", "amber_pulse", "I kø");
+      if (t.status === "failed") return v("waiting", "amber_pulse", "Fejlede");
+      return v("waiting", "soft_white", "Klar");
+    }
+    // No task from the office: somebody worked directly in a terminal, or Grok wrote on its own
+    const e = r === "local_pc" ? undefined : this.ext.get(`${r}:${deskId}`), last = [...l].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (e && (!last || Date.parse(e.updatedAt ?? "") > Date.parse(last.updatedAt)) && (e.state === "working" || e.state === "waiting")) {
+      const s = clamp(String(e.summary ?? "")), base = { taskId: null, summary: s };
+      if (e.state === "working") return { state: "working", lamp: "warm", badge: "Arbejder", ...base };
+      return e.approval?.required || e.lamp === "soft_white" ? { state: "waiting", lamp: "soft_white", badge: "Klar", ...base } : { state: "waiting", lamp: "amber_pulse", badge: "Venter dig", ...base };
+    }
+    return { state: "idle", lamp: "off", badge: "Ledig", taskId: null, summary: "" };
+  }
+
+  /** Config first, then an existing game folder on this computer, then a new folder in the office's own files */
+  workspace(d: DeskDef): string {
+    const known = this.spaces.get(d.id);
+    if (known && fs.existsSync(known)) return known;
+    const own = this.cfg.projectWorkspaces[d.id];
+    let dir = own && fs.existsSync(own) ? own : "";
+    if (!dir && d.match) {
+      const home = os.homedir(), roots = [this.cfg.gamesRoot, path.join(home, "Downloads", "pf-studio", "pf-studio", "produktion"), path.join(home, "Documents", "pf-studio", "produktion")];
+      for (const r of roots) {
+        const hit = r && listDir(r).find((e) => e.isDirectory() && d.match!.test(e.name));
+        if (!hit) continue;
+        dir = path.join(r, hit.name);
+        const inner = listDir(dir); // unpacked twice: the game lies one folder further in
+        if (inner.length === 1 && inner[0].isDirectory()) dir = path.join(dir, inner[0].name);
+        break;
+      }
+    }
+    dir ||= path.join(this.root, "departments", floorId(d.floor), "projects", d.folder);
+    fs.mkdirSync(dir, { recursive: true });
+    this.spaces.set(d.id, dir);
+    return dir;
+  }
+
+  private approval(a?: { required?: boolean; kind?: string; title?: string }): Approval {
+    const kind = KINDS.find((k) => k === a?.kind) ?? null;
+    return a?.required ? { required: true, kind, title: clamp(a.title ?? "", 60), status: "pending" } : { required: false, kind: null, status: null };
+  }
+  private grokFiles(deskId: string): string[] { return [...new Set(this.tasks.filter((t) => t.deskId === deskId && t.runner === "grok").flatMap((t) => t.resultFiles))]; }
+  private newestGrok(deskId: string): Task | undefined { return this.tasks.filter((t) => t.deskId === deskId && t.runner === "grok" && t.status !== "cancelled").at(-1); }
+  private find(id: string): Task | undefined { return this.tasks.find((t) => t.id === id); }
+  private patch(t: Task, p: Partial<Task>): void { Object.assign(t, p, { updatedAt: now() }); this.save(); }
+  private stamp(): string { const d = new Date(), p = (n: number) => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; }
+  private remember(): void { writeJson(path.join(this.root, "kontoret-memory.json"), this.memory); }
+  private save(): void { this.stateTimer ??= setTimeout(() => this.write(), 60); }
+
+  private write(): void {
+    this.stateTimer = null;
+    // Finished tasks beyond the newest 30 of a desk are put away
+    for (const d of DESKS) {
+      const old = this.tasks.filter((t) => t.deskId === d.id && !OPEN.includes(t.status) && !t.unseen).slice(0, -30);
+      if (!old.length) continue;
+      fs.appendFileSync(path.join(path.dirname(this.deptFile(d.floor)), "archive.jsonl"), old.map((t) => `${JSON.stringify(t)}\n`).join(""));
+      this.tasks = this.tasks.filter((t) => !old.includes(t));
+    }
+    for (const f of ACTIVE_FLOORS) {
+      const tasks = this.tasks.filter((t) => deskById(t.deskId)!.floor === f), text = JSON.stringify(tasks);
+      if (this.lastTasks.get(f) === text) continue;
+      this.lastTasks.set(f, text);
+      writeJson(this.deptFile(f), { schemaVersion: SCHEMA, floor: f, department: floorId(f), revision: this.revision + 1, updatedAt: now(), tasks });
+    }
+    this.revision++;
+    this.lastState = this.build();
+    writeJson(path.join(this.root, "kontoret-state.json"), this.lastState);
+    this.host.emit(this.lastState);
+  }
+}

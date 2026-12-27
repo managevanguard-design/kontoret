@@ -2,53 +2,18 @@ import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
 import { cyl, mesh } from "../engine/geometry";
 
-export function createWashiLantern(mats: MaterialLibrary): THREE.Group {
-  const g = new THREE.Group();
-  g.name = "lamp_washi_lantern";
-
-  const cord = cyl(0.006, 0.006, 0.85, mats.obsidian, 8);
-  cord.position.y = 1.35;
-  g.add(cord);
-
-  const cap = cyl(0.09, 0.11, 0.05, mats.obsidian, 20);
-  cap.position.y = 0.92;
-  g.add(cap);
-
-  const points: THREE.Vector2[] = [];
-  const ribs = 18;
-  for (let i = 0; i <= 32; i++) {
-    const t = i / 32;
-    const y = t * 0.78;
-    const belly = Math.sin(t * Math.PI);
-    const rib = 1 + 0.035 * Math.sin(t * ribs * Math.PI * 2);
-    const r = (0.12 + belly * 0.2) * rib;
-    points.push(new THREE.Vector2(r, y));
+/** Wide rice-paper lantern. Origin in the middle of the paper, with the cord going up. */
+export function createWashiLantern(mats: MaterialLibrary, cord = 1): THREE.Group {
+  const g = new THREE.Group(), n = 26, pts: THREE.Vector2[] = [];
+  for (let i = 0; i <= n * 4; i++) {
+    const t = i / (n * 4), body = t < 0.8 ? Math.sin(Math.PI * (0.13 + (t / 0.8) * 0.75)) ** 0.7 * 0.5 : 0.27 - 0.11 * ((t - 0.8) / 0.2) ** 2;
+    pts.push(new THREE.Vector2(body - 0.007 * Math.abs(Math.sin(t * n * Math.PI)), -0.28 + t * 0.62));
   }
-  const ribCanvas = document.createElement("canvas");
-  ribCanvas.width = 64;
-  ribCanvas.height = 256;
-  const ctx = ribCanvas.getContext("2d")!;
-  for (let y = 0; y < 256; y++) {
-    const band = y % 14 < 3 ? 0.55 : 1;
-    const v = Math.floor(255 * band);
-    ctx.fillStyle = `rgb(${v},${Math.floor(v * 0.86)},${Math.floor(v * 0.62)})`;
-    ctx.fillRect(0, y, 64, 1);
-  }
-  const ribTex = new THREE.CanvasTexture(ribCanvas);
-  ribTex.wrapS = THREE.RepeatWrapping;
-  ribTex.wrapT = THREE.RepeatWrapping;
-  ribTex.colorSpace = THREE.SRGBColorSpace;
-  const paperMat = mats.washi.clone();
-  paperMat.map = ribTex;
-  paperMat.emissiveMap = ribTex;
-  paperMat.emissiveIntensity = 0.72;
-  const paper = mesh(new THREE.LatheGeometry(points, 48), paperMat, { name: "lantern_emissive", cast: false });
-  paper.position.y = 0.12;
-  g.add(paper);
-
-  const bottom = cyl(0.1, 0.08, 0.04, mats.obsidian, 20);
-  bottom.position.y = 0.1;
-  g.add(bottom);
-
+  const c = document.createElement("canvas"); c.width = 8; c.height = 512; const x = c.getContext("2d")!;
+  for (let y = 0; y < 512; y++) { const rib = (y / 512) * n % 1 < 0.1 ? 0.62 : 1, k = rib * (0.72 + 0.28 * Math.sin((y / 512) * Math.PI)); x.fillStyle = `rgb(${255 * k | 0},${222 * k | 0},${168 * k | 0})`; x.fillRect(0, y, 8, 1); }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  g.add(mesh(new THREE.LatheGeometry(pts, 72), new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffd9a0, emissiveMap: tex, emissiveIntensity: 0.95, roughness: 0.9, side: THREE.DoubleSide }), { name: "lantern_emissive", cast: false, receive: false }));
+  for (const [r, y] of [[0.16, 0.345], [0.2, -0.285]]) { const o = cyl(r, r, 0.018, mats.obsidian, 36); o.position.y = y; o.castShadow = false; g.add(o); }
+  const line = cyl(0.005, 0.005, cord, mats.obsidian, 8); line.position.y = 0.35 + cord / 2; line.castShadow = false; g.add(line);
   return g;
 }

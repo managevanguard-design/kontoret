@@ -1,346 +1,179 @@
 import * as THREE from "three";
-import { loadMaterials } from "./engine/materials";
-import { createPostFx } from "./engine/postfx";
-import { loadTexture } from "./engine/assets";
-import { buildFloor0 } from "./floors/floor0";
-import { applyDeskStatus, buildFloor1 } from "./floors/floor1";
-import { FirstPerson } from "./player/controls";
-import { Hud } from "./ui/hud";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { JukeboxPlayer } from "./audio/jukebox";
-import { pulseJukebox } from "./props/jukebox";
+import { visitDue } from "./bridge/guardianAngels";
+import { loadMaterials } from "./engine/materials";
+import { createPostFx, type PostFx } from "./engine/postfx";
+import { buildFloor0 } from "./floors/floor0";
+import { applyLamp, buildFloor1 } from "./floors/floor1";
+import type { FloorBuild } from "./floors/types";
+import { FirstPerson } from "./player/controls";
 import { setElevatorOpen } from "./props/elevator";
-import { DeskStore, statusLabel } from "./state/desks";
-import { LocalClaudeBridge } from "./bridge/claudeBridge";
-import { GrokBridge } from "./bridge/grokBridge";
-import { maybeScheduleVisit, triggerGuardianVisit } from "./bridge/guardianAngels";
-import type { DeskStatus } from "./vite-env";
+import { pulseJukebox } from "./props/jukebox";
+import { deskById } from "./shared/registry";
+import type { Finding, KontoretState, Lamp } from "./shared/types";
+import { Hud, claudeLine, readTracks } from "./ui/hud";
+import { MasterScreen } from "./ui/screens";
 
 const shot = new URLSearchParams(location.search).get("shot");
 const canvas = document.getElementById("scene") as HTMLCanvasElement;
-const hudRoot = document.getElementById("hud") as HTMLElement;
-
-window.__KONTORET_ERRORS__ = [];
-window.addEventListener("error", (e) => window.__KONTORET_ERRORS__?.push(String(e.message)));
-window.addEventListener("unhandledrejection", (e) => window.__KONTORET_ERRORS__?.push(String(e.reason)));
+const errors: string[] = (window.__KONTORET_ERRORS__ = []);
+window.addEventListener("error", (e) => errors.push(String(e.message)));
+window.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.38;
+renderer.toneMappingExposure = 1.45;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0b0d10);
-scene.fog = new THREE.Fog(0x0b0d10, 18, 42);
+scene.background = new THREE.Color(0x07090c);
+const env = new THREE.PMREMGenerator(renderer);
+scene.environment = env.fromScene(new RoomEnvironment(), 0.04).texture; // only a hint of reflection in brass and leather
+scene.environmentIntensity = 0.07;
+env.dispose();
+scene.add(new THREE.HemisphereLight(0x2c2a2a, 0x14100c, 0.12));
 
-const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.08, 80);
+const camera = new THREE.PerspectiveCamera(66, window.innerWidth / window.innerHeight, 0.06, 80);
 const player = new FirstPerson(camera, canvas);
-const store = new DeskStore();
 const jukebox = new JukeboxPlayer();
-const raycaster = new THREE.Raycaster();
-const clock = new THREE.Clock();
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const ray = new THREE.Raycaster(), centre = new THREE.Vector2(0, 0), clock = new THREE.Clock();
+let floor: 0 | 1 = shot === "floor1" ? 1 : 0;
+let floors: [FloorBuild, FloorBuild] | null = null;
+let master: MasterScreen | null = null;
+let postfx: PostFx | null = null;
+let state: KontoretState | null = null;
+let cursor = -1, moving = false, aim: THREE.Object3D | null = null, aimAt = 0;
 
-let floor: 0 | 1 = 0;
-let floor0: Awaited<ReturnType<typeof buildFloor0>> | null = null;
-let floor1: Awaited<ReturnType<typeof buildFloor1>> | null = null;
-let postfx: ReturnType<typeof createPostFx> | null = null;
-let waitingCursor = 0;
-let fpsAccum = 0;
-let fpsFrames = 0;
-let quality: "high" | "medium" | "low" = "high";
-
-const hud = new Hud(hudRoot, {
-  onFloor: (f) => void goFloor(f),
-  onSend: (deskId, prompt) => void sendDeskPrompt(deskId, prompt),
-  onApprove: (deskId) => setDesk(deskId, "working", "Godkendt"),
-  onPause: (deskId) => setDesk(deskId, "paused", "Bord i pause"),
-  onJukeboxFiles: (files) => void jukebox.addFiles(files).then(() => hud.showJukebox(jukebox)),
-});
-
-if (shot) hud.setShotMode(true);
+const hud = new Hud(document.getElementById("hud") as HTMLElement, { onDesk: goToDesk, onFloor: (f) => void ride(f), onAudit: () => guardian("knap"), onClose: () => { if (!shot) player.lock(); } }, jukebox);
 
 async function boot(): Promise<void> {
   const mats = await loadMaterials("./assets");
-  floor0 = await buildFloor0(mats);
-  floor1 = await buildFloor1(mats, store.desks);
-  scene.add(floor0.group);
-  scene.add(floor1.group);
-  floor1.group.visible = false;
-
-  scene.add(new THREE.AmbientLight(0x1a1e26, 0.07));
-  scene.add(new THREE.HemisphereLight(0x1e2430, 0x0b0d10, 0.07));
-
+  floors = [await buildFloor0(mats), await buildFloor1(mats)];
+  scene.add(floors[0].group, floors[1].group);
+  if (floors[0].masterScreen) master = new MasterScreen(floors[0].masterScreen);
   postfx = createPostFx(renderer, scene, camera);
-  if (shot) postfx.setQuality("medium");
-  if (shot === "floor1") {
-    floor = 1;
-    floor0.group.visible = false;
-    floor1.group.visible = true;
-    hud.setFloor(1);
-  }
-  applySpawn();
+  if (shot) { hud.shotMode(); demo(); } else postfx.setQuality("medium");
+  enter(floor);
   bindInput();
-  bindBridges();
-  bindDrop();
-
-  if (!shot && maybeScheduleVisit()) startGuardianVisit();
-
+  if (window.kontoret) {
+    const s = await window.kontoret.getState(); apply(s); window.kontoret.onState(apply);
+    void window.kontoret.listJukebox().then((l) => readTracks(l, jukebox)).then((t) => jukebox.addUrls(t));
+    if (!shot && visitDue(s.guardian.lastVisitAt)) void guardian("besøg");
+  } else hud.setFloor(floor);
   window.__KONTORET_READY__ = true;
   animate();
 }
 
-function applySpawn(): void {
-  const current = floor === 0 ? floor0 : floor1;
-  if (!current) return;
-  if (shot === "floor0" || (shot && floor === 0 && shot !== "floor1")) {
-    camera.position.set(-2.15, 1.48, 4.55);
-    camera.lookAt(0.85, 1.16, -1.7);
-    player.enabled = false;
-    return;
-  }
-  if (shot === "floor1") {
-    camera.position.set(-1.7, 1.52, 4.05);
-    camera.lookAt(-0.4, 1.15, -1.0);
-    player.enabled = false;
-    return;
-  }
-  camera.position.copy(current.spawn);
-  camera.lookAt(current.lookAt);
-  player.setBounds(floor === 0 ? -7.5 : -6.8, floor === 0 ? 7.5 : 6.8, floor === 0 ? -5.1 : -5.3, floor === 0 ? 5.1 : 5.3);
+/** Lamps for screenshots and the browser preview, like the concept render: three lit desks and dark ones */
+function demo(): void {
+  const lamps = { nf_hyperdome: "warm", nf_malecon: "amber_pulse", nf_stormwatch: "warm", nf_redline: "warm" } as Record<string, "warm" | "amber_pulse" | undefined>;
+  const desks = Object.fromEntries((floors?.[1].desks ?? []).map(({ deskId }) => { const lamp: Lamp = lamps[deskId] ?? "off"; return [deskId, { id: deskId, title: deskById(deskId)!.title, kind: "project", floor: 1, lamp, badge: lamp === "off" ? "Ledig" : lamp === "warm" ? "Arbejder" : "Venter dig", summary: "", state: lamp === "off" ? "paused" : lamp === "warm" ? "working" : "waiting" }]; }));
+  apply({ desks, approvals: [], claude: { installed: true, loggedIn: true, cooldown: false, runningTaskIds: [], queued: 0 } } as unknown as KontoretState);
 }
 
-async function goFloor(next: 0 | 1): Promise<void> {
-  if (!floor0 || !floor1 || next === floor) return;
-  setElevatorOpen(floor === 0 ? floor0.elevator : floor1.elevator, true);
-  floor = next;
-  floor0.group.visible = floor === 0;
-  floor1.group.visible = floor === 1;
-  hud.setFloor(floor);
-  hud.hidePanels();
-  applySpawn();
-  window.setTimeout(() => {
-    if (floor0 && floor1) {
-      setElevatorOpen(floor0.elevator, false);
-      setElevatorOpen(floor1.elevator, false);
-    }
-  }, 700);
+function apply(s: KontoretState): void {
+  state = s;
+  for (const r of floors?.[1].desks ?? []) if (s.desks[r.deskId]) r.screens.draw(s.desks[r.deskId]);
+  master?.draw(s, claudeLine(s));
+  hud.update(s, floor);
 }
 
-function bindInput(): void {
-  canvas.addEventListener("click", () => {
-    if (shot) return;
-    if (hud.panelOpen || hud.jukeOpen || hud.inboxOpen) return;
-    player.lock();
-  });
-  player.controls.addEventListener("lock", () => hud.setLocked(true));
-  player.controls.addEventListener("unlock", () => hud.setLocked(false));
-
-  window.addEventListener("keydown", (e) => {
-    if (e.code === "Digit0") void goFloor(0);
-    if (e.code === "Digit1") void goFloor(1);
-    if (e.code === "Tab") {
-      e.preventDefault();
-      hud.toggleInbox(store.inbox);
-    }
-    if (e.code === "KeyN") focusNextWaiting();
-    if (e.code === "F9") startGuardianVisit();
-    if (e.code === "KeyE") interact();
-    if (e.code === "Escape") hud.hidePanels();
-  });
+function enter(f: 0 | 1): void {
+  if (!floors) return;
+  floor = f;
+  floors.forEach((b, i) => { b.group.visible = i === f; });
+  const b = floors[f];
+  camera.position.copy(shot ? b.shot.from : b.spawn); camera.lookAt(shot ? b.shot.to : b.lookAt);
+  player.enabled = !shot; player.setRoom(b.bounds, b.colliders); hud.setFloor(f);
 }
 
-function bindDrop(): void {
-  window.addEventListener("dragover", (e) => e.preventDefault());
-  window.addEventListener("drop", (e) => {
-    e.preventDefault();
-    const files = [...(e.dataTransfer?.files ?? [])];
-    if (files.length) void jukebox.addFiles(files);
-  });
+async function ride(f: 0 | 1): Promise<void> {
+  if (!floors || f === floor || moving) return;
+  moving = true; setElevatorOpen(floors[floor].elevator, true); document.body.classList.add("dark");
+  await new Promise((r) => setTimeout(r, 420));
+  setElevatorOpen(floors[floor].elevator, false); enter(f); document.body.classList.remove("dark"); moving = false;
 }
 
-function bindBridges(): void {
-  const claude = new LocalClaudeBridge();
-  claude.onStatus((deskId, status) => {
-    const mapped: DeskStatus = status.state === "idle" ? "paused" : status.state;
-    setDesk(deskId, mapped, status.summary);
-  });
-  void claude.start();
-
-  const grok = new GrokBridge({ webhookUrl: "", secret: "" });
-  grok.onStatus((deskId, status) => {
-    const mapped: DeskStatus = status.state === "idle" ? "paused" : status.state;
-    setDesk(deskId, mapped, status.summary);
-  });
-  grok.onAsset((deskId, assetPath) => {
-    void loadTexture(assetPath.replace(/^\.\/assets\//, ""), true).then((tex) => {
-      const rig = floor1?.desks.find((d) => d.deskId === deskId);
-      if (!rig) return;
-      const screen = rig.desk.getObjectByName("screen_main") as THREE.Mesh | undefined;
-      if (screen) {
-        screen.material = new THREE.MeshStandardMaterial({
-          map: tex,
-          emissive: 0xffffff,
-          emissiveMap: tex,
-          emissiveIntensity: 0.5,
-        });
-      }
-      if (floor1 && deskId === "nf_grok_visuals") {
-        const mat = floor1.pinboard.material as THREE.MeshStandardMaterial;
-        mat.map = tex;
-        mat.needsUpdate = true;
-      }
-    }).catch(() => undefined);
-  });
-  void grok.start();
-
-  if (window.kontoret) {
-    void window.kontoret.getConfig();
-    void window.kontoret.listJukeboxFolder().then(async (paths) => {
-      const items = [];
-      for (const p of paths) {
-        const buf = await window.kontoret!.readLocalFile(p);
-        const blob = new Blob([buf]);
-        items.push({ name: p.split(/[\\/]/).pop() ?? "spor", url: URL.createObjectURL(blob) });
-      }
-      await jukebox.addUrls(items);
-    });
-  }
+function goToDesk(id: string): void {
+  const go = () => {
+    const r = floors?.[1].desks.find((d) => d.deskId === id); if (!r) return;
+    const at = r.desk.localToWorld(new THREE.Vector3(0.75, 0, 1.55));
+    camera.position.set(at.x, 1.65, at.z); camera.lookAt(r.desk.localToWorld(new THREE.Vector3(0, 1.05, -0.2)));
+    player.controls.unlock(); hud.showDesk(id);
+  };
+  if (floor === 1) go(); else void ride(1).then(go);
 }
 
-function setDesk(deskId: string, status: DeskStatus, summary: string): void {
-  store.update(deskId, { status, summary });
-  const rig = floor1?.desks.find((d) => d.deskId === deskId);
-  if (rig) applyDeskStatus(rig, status);
+function nextWaiting(): void {
+  const l = Object.values(state?.desks ?? {}).filter((d) => d.state === "waiting"); if (!l.length) return;
+  cursor = (cursor + 1) % l.length; goToDesk(l[cursor].id);
 }
 
-async function sendDeskPrompt(deskId: string, prompt: string): Promise<void> {
-  const desk = store.get(deskId);
-  if (!desk) return;
-  setDesk(deskId, "working", "Sender note");
-  if (desk.owner === "grok") {
-    const grok = new GrokBridge({ webhookUrl: "", secret: "" });
-    await grok.sendPrompt({
-      deskId,
-      floor: 1,
-      project: desk.project,
-      prompt,
-      replyFolder: `Kontoret/grok-bridge/${deskId}/`,
-    });
-  } else {
-    const claude = new LocalClaudeBridge();
-    await claude.sendNote(deskId, prompt);
-  }
-}
-
-function focusNextWaiting(): void {
-  const waiting = store.waiting();
-  if (!waiting.length) return;
-  waitingCursor = (waitingCursor + 1) % waiting.length;
-  const desk = waiting[waitingCursor];
-  void goFloor(1).then(() => {
-    const rig = floor1?.desks.find((d) => d.deskId === desk.deskId);
-    if (!rig) return;
-    camera.position.set(rig.desk.position.x, 1.65, rig.desk.position.z + 1.8);
-    camera.lookAt(rig.desk.position.x, 1.1, rig.desk.position.z);
-    hud.showDesk(desk);
-  });
-}
-
-function startGuardianVisit(): void {
-  const visit = triggerGuardianVisit();
-  store.pushInbox(visit.card);
-  hud.refreshInbox(store.inbox);
-  const angels = floor === 0 ? floor0?.angels : floor1?.angels;
-  if (!angels) return;
-  angels.visible = true;
-  window.setTimeout(() => {
-    angels.visible = false;
-  }, 12000);
-}
-
-function currentInteractives(): THREE.Object3D[] {
-  return floor === 0 ? floor0?.interactives ?? [] : floor1?.interactives ?? [];
+async function guardian(trigger: string): Promise<Finding[]> {
+  const f = (await window.kontoret?.audit(trigger))?.findings.slice(0, 6) ?? [];
+  hud.setFindings(f);
+  if (floors) for (const b of floors) { b.angels.visible = true; setTimeout(() => { b.angels.visible = false; }, 12_000); }
+  return f;
 }
 
 function hovered(): THREE.Object3D | null {
-  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
-  const hits = raycaster.intersectObjects(currentInteractives(), true);
-  if (!hits.length || hits[0].distance > 3.4) return null;
-  let obj: THREE.Object3D | null = hits[0].object;
-  while (obj && !obj.userData.interactive) obj = obj.parent;
-  return obj;
+  if (!floors) return null;
+  ray.setFromCamera(centre, camera); ray.far = 3.2;
+  let o: THREE.Object3D | null = ray.intersectObjects(floors[floor].interactives, true)[0]?.object ?? null;
+  while (o && !o.userData.interactive) o = o.parent;
+  return o;
 }
 
-function interact(): void {
-  const obj = hovered();
-  if (!obj) return;
-  if (obj.userData.interactive === "elevator") {
-    void goFloor(floor === 0 ? 1 : 0);
-    return;
-  }
-  if (obj.userData.interactive === "music_player") {
-    player.controls.unlock();
-    hud.showJukebox(jukebox);
-    return;
-  }
-  if (obj.userData.interactive === "desk") {
-    const deskId = String(obj.userData.deskId ?? "");
-    const desk = store.get(deskId);
-    if (!desk) return;
-    player.controls.unlock();
-    hud.showDesk(desk);
-  }
+function use(): void {
+  const o = hovered(); if (!o) return;
+  player.controls.unlock();
+  if (o.userData.interactive === "elevator") hud.showLift(floor);
+  else if (o.userData.interactive === "music_player") hud.showJukebox();
+  else hud.showDesk(String(o.userData.deskId));
 }
 
-function updateHint(): void {
-  const obj = hovered();
-  if (!obj) {
-    hud.setHint("");
-    return;
-  }
-  if (obj.userData.interactive === "elevator") hud.setHint("E Elevator");
-  else if (obj.userData.interactive === "music_player") hud.setHint("E Jukebox");
-  else if (obj.userData.interactive === "desk") {
-    const desk = store.get(String(obj.userData.deskId ?? ""));
-    hud.setHint(desk ? `E ${desk.title} · ${statusLabel(desk.status)}` : "E Bord");
-  } else hud.setHint("");
+function bindInput(): void {
+  canvas.addEventListener("click", () => { if (shot || !hud.started) return; if (hud.open) hud.close(); else player.lock(); });
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Escape" && hud.open) return hud.close();
+    if (shot || !hud.started || e.ctrlKey || e.metaKey || /TEXTAREA|INPUT/.test((e.target as HTMLElement).tagName)) return;
+    if (e.code === "KeyM" || e.code === "Tab") { e.preventDefault(); if (hud.open) hud.close(); else { player.controls.unlock(); hud.showOverview(); } }
+    else if (e.code === "F9") void guardian("F9").then(() => { player.controls.unlock(); hud.showOverview(); });
+    else if (e.code === "KeyN") nextWaiting();
+    else if (hud.open) return;
+    else if (e.code === "Digit0") void ride(0); else if (e.code === "Digit1") void ride(1); else if (e.code === "KeyE") use();
+  });
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => { e.preventDefault(); void jukebox.addFiles([...(e.dataTransfer?.files ?? [])]); });
+  document.addEventListener("visibilitychange", () => clock.getDelta());
 }
 
+let ratio = renderer.getPixelRatio(), slow = 0, frames = 0;
 function animate(): void {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const raw = clock.getDelta(), dt = Math.min(raw, 0.05), t = clock.elapsedTime;
+  if (!floors || document.hidden) return;
   player.update(dt);
-  updateHint();
-
-  if (floor0) pulseJukebox(floor0.jukebox, jukebox.level(), jukebox.playing);
-
-  fpsAccum += dt;
-  fpsFrames += 1;
-  if (fpsAccum >= 1.5) {
-    const fps = fpsFrames / fpsAccum;
-    fpsAccum = 0;
-    fpsFrames = 0;
-    const next = fps < 28 ? "low" : fps < 42 ? "medium" : "high";
-    if (next !== quality && postfx) {
-      quality = next;
-      postfx.setQuality(quality);
-    }
+  if (t - aimAt > 0.1) {
+    aimAt = t; aim = hud.open || !hud.started ? null : hovered();
+    const k = aim?.userData.interactive, d = k === "desk" ? state?.desks[String(aim!.userData.deskId)] : null;
+    hud.setHint(!aim ? "" : k === "elevator" ? "E  Elevator" : k === "music_player" ? "E  Jukebox" : `E  ${deskById(String(aim.userData.deskId))?.title ?? "Bord"}${d && d.kind === "project" ? ` · ${d.badge}` : ""}`);
   }
-
+  if (floor === 0 && floors[0].jukebox) pulseJukebox(floors[0].jukebox, jukebox.level(), jukebox.playing);
+  if (floor === 1 && state) for (const r of floors[1].desks) if (state.desks[r.deskId]) applyLamp(r, state.desks[r.deskId], t, calm);
+  // Keep it smooth: fewer pixels first, then no glow. The room itself never changes.
+  if (raw < 0.3) { slow += raw; if (++frames === 90) { if (slow / 90 > 0.024) { if (ratio > 0.8) renderer.setPixelRatio((ratio = Math.max(0.75, ratio * 0.8))), resize(); else postfx?.setQuality("low"); } slow = frames = 0; } }
   postfx?.render();
 }
+function resize(): void {
+  camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight); postfx?.composer.setPixelRatio(ratio); postfx?.setSize(window.innerWidth, window.innerHeight);
+}
+window.addEventListener("resize", resize);
 
-window.addEventListener("resize", () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  postfx?.setSize(window.innerWidth, window.innerHeight);
-});
-
-void boot().catch((err) => {
-  console.error(err);
-  window.__KONTORET_ERRORS__?.push(String(err));
-});
+void boot().catch((e) => { console.error(e); errors.push(String(e)); });

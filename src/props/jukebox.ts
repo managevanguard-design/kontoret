@@ -40,7 +40,7 @@ export function createJukebox(mats: MaterialLibrary): THREE.Group {
   const tubeMat = new THREE.MeshStandardMaterial({
     color: 0xffc48a,
     emissive: 0xffb86b,
-    emissiveIntensity: 3.2,
+    emissiveIntensity: 1,
     roughness: 0.25,
     metalness: 0.05,
     transparent: true,
@@ -101,7 +101,7 @@ export function pulseJukebox(root: THREE.Group, level: number, playing: boolean)
     if (!m.isMesh) return;
     const mat = m.material as THREE.MeshStandardMaterial;
     if (mat.emissiveIntensity !== undefined && m.name.startsWith("vacuum_tube")) {
-      mat.emissiveIntensity = playing ? 1.6 + level * 3.2 : 1.8;
+      mat.emissiveIntensity = playing ? 1.1 + level * 2.6 : 1;
     }
   });
 }

@@ -1,18 +1,28 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+const call = (name: string) => (arg?: unknown) => ipcRenderer.invoke(`kontoret:${name}`, arg);
+
 contextBridge.exposeInMainWorld("kontoret", {
-  isElectron: true,
-  getConfig: () => ipcRenderer.invoke("kontoret:get-config"),
-  pickAudioFiles: () => ipcRenderer.invoke("kontoret:pick-audio"),
-  readLocalFile: (filePath: string) => ipcRenderer.invoke("kontoret:read-file", filePath),
-  listJukeboxFolder: () => ipcRenderer.invoke("kontoret:list-jukebox"),
-  watchWorkspace: () => ipcRenderer.invoke("kontoret:watch-workspace"),
-  onBridgeEvent: (cb: (event: unknown) => void) => {
-    const listener = (_evt: unknown, event: unknown) => cb(event);
-    ipcRenderer.on("kontoret:bridge-event", listener);
-    return () => ipcRenderer.removeListener("kontoret:bridge-event", listener);
+  getState: call("get-state"),
+  deskDetail: call("desk-detail"),
+  createTask: call("task-create"),
+  reroute: call("task-reroute"),
+  cancel: call("task-cancel"),
+  accept: call("task-accept"),
+  seen: call("task-seen"),
+  answer: call("task-answer"),
+  decide: call("approval-decide"),
+  handoff: call("handoff"),
+  openFolder: call("open-desk-folder"),
+  audit: call("guardian-audit"),
+  claudeSetup: call("claude-setup"),
+  claudeRecheck: call("claude-recheck"),
+  pickAudio: call("pick-audio"),
+  listJukebox: call("list-jukebox"),
+  readAudio: call("read-audio"),
+  onState: (cb: (s: unknown) => void) => {
+    const f = (_e: unknown, s: unknown) => cb(s);
+    ipcRenderer.on("kontoret:state", f);
+    return () => ipcRenderer.removeListener("kontoret:state", f);
   },
-  sendGrokPrompt: (payload: unknown) => ipcRenderer.invoke("kontoret:grok-prompt", payload),
-  writeClaudeNote: (deskId: string, note: string) =>
-    ipcRenderer.invoke("kontoret:claude-note", deskId, note),
 });

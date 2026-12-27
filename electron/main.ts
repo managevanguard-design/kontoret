@@ -1,181 +1,129 @@
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, shell } from "electron";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Runner } from "../src/shared/registry";
+import { claudeEnv, findClaude } from "./claudeRunner";
+import { Control, type ControlConfig } from "./control";
+import { inside, readJson } from "./files";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const here = path.dirname(fileURLToPath(import.meta.url));
+const AUDIO = /\.(mp3|wav|ogg|m4a|flac)$/i;
 
-interface AppConfig {
-  grokWebhookUrl: string;
-  grokWebhookSecretEnv: string;
-  workspaceRoot: string;
-  jukeboxFolder: string;
-}
+interface AppConfig extends ControlConfig { jukeboxFolder: string }
 
 function workspaceRoot(): string {
   if (process.env.KONTORET_WORKSPACE) return process.env.KONTORET_WORKSPACE;
-  if (!app.isPackaged) return path.resolve(__dirname, "..");
-  return path.join(app.getPath("userData"), "Kontoret");
+  return app.isPackaged ? path.join(app.getPath("userData"), "Kontoret") : path.resolve(here, "..");
 }
 
-function ensureWorkspace(root: string): void {
-  for (const dir of ["grok-bridge", "claude-bridge", "jukebox"]) {
-    fs.mkdirSync(path.join(root, dir), { recursive: true });
-  }
-}
-
-function readConfig(): AppConfig {
-  const root = workspaceRoot();
-  const candidates = [
-    path.join(root, "kontoret.config.json"),
-    path.join(root, "kontoret.config.example.json"),
-    path.resolve(__dirname, "..", "kontoret.config.example.json"),
-  ];
-  for (const file of candidates) {
-    if (fs.existsSync(file)) {
-      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<AppConfig>;
-      return {
-        grokWebhookUrl: raw.grokWebhookUrl ?? "",
-        grokWebhookSecretEnv: raw.grokWebhookSecretEnv ?? "ROUTINE_WEBHOOK_SECRET",
-        workspaceRoot: raw.workspaceRoot || root,
-        jukeboxFolder: raw.jukeboxFolder || path.join(root, "jukebox"),
-      };
-    }
-  }
+function readConfig(root: string): AppConfig {
+  const file = [path.join(root, "kontoret.config.json"), path.join(root, "kontoret.config.example.json"), path.resolve(here, "..", "kontoret.config.example.json")].find((f) => fs.existsSync(f));
+  const raw = (file && readJson<Partial<AppConfig> & { grokWebhookSecretEnv?: string }>(file)) || {};
   return {
-    grokWebhookUrl: "",
-    grokWebhookSecretEnv: "ROUTINE_WEBHOOK_SECRET",
-    workspaceRoot: root,
-    jukeboxFolder: path.join(root, "jukebox"),
+    grokWebhookUrl: raw.grokWebhookUrl ?? "",
+    grokWebhookSecret: process.env[raw.grokWebhookSecretEnv || "ROUTINE_WEBHOOK_SECRET"] ?? "",
+    claudeBin: raw.claudeBin ?? "",
+    claudeMaxTurns: raw.claudeMaxTurns || 40,
+    driveSyncRoot: raw.driveSyncRoot ?? "",
+    autoHandoffToClaude: raw.autoHandoffToClaude ?? false,
+    projectWorkspaces: raw.projectWorkspaces ?? {},
+    gamesRoot: raw.gamesRoot ?? "",
+    jukeboxFolder: raw.jukeboxFolder || path.join(root, "jukebox"),
   };
 }
 
-function createWindow(): BrowserWindow {
+// The packaged window is served from its own address: models cannot be fetched from file://
+protocol.registerSchemesAsPrivileged([{ scheme: "kontoret", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+if (!app.requestSingleInstanceLock()) app.quit();
+
+let control: Control | null = null;
+
+void app.whenReady().then(async () => {
+  const root = workspaceRoot(), cfg = readConfig(root), dist = path.join(here, "..", "dist");
+  for (const d of ["claude-bridge", "jukebox"]) fs.mkdirSync(path.join(root, d), { recursive: true });
+  protocol.handle("kontoret", (req) => {
+    const file = path.join(dist, decodeURIComponent(new URL(req.url).pathname));
+    return inside(dist, file) ? net.fetch(pathToFileURL(file).toString()) : new Response("", { status: 404 });
+  });
+
   const win = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    backgroundColor: "#0B0D10",
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-    },
+    width: 1440, height: 900, backgroundColor: "#0B0D10", autoHideMenuBar: true,
+    webPreferences: { preload: path.join(here, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: true },
   });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.on("before-input-event", (_e, i) => { if (i.type === "keyDown" && i.key === "F11") win.setFullScreen(!win.isFullScreen()); });
+  app.on("second-instance", () => { if (win.isMinimized()) win.restore(); win.focus(); });
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL ?? (process.env.KONTORET_DEV ? "http://127.0.0.1:5173" : "");
-  if (devUrl) {
-    void win.loadURL(devUrl);
-  } else {
-    void win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
-  }
-  return win;
-}
-
-function watchTree(root: string, win: BrowserWindow): void {
-  const watchDir = (dir: string, kind: "status" | "asset" | "claude") => {
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.watch(dir, { recursive: true }, (_event, filename) => {
-      if (!filename) return;
-      const full = path.join(dir, filename.toString());
-      const parts = filename.toString().split(path.sep);
-      const deskId = parts[0] ?? "";
-      if (filename.toString().endsWith("status.json") && fs.existsSync(full)) {
-        try {
-          const payload = JSON.parse(fs.readFileSync(full, "utf8"));
-          win.webContents.send("kontoret:bridge-event", {
-            kind: kind === "claude" ? "claude" : "status",
-            deskId,
-            path: full,
-            payload,
-          });
-        } catch {
-          /* ignore partial writes */
-        }
-      } else if (/\.(png|jpg|jpeg|webp|glb)$/i.test(filename.toString())) {
-        win.webContents.send("kontoret:bridge-event", {
-          kind: "asset",
-          deskId,
-          path: full,
-        });
-      }
-    });
-  };
-
-  watchDir(path.join(root, "grok-bridge"), "status");
-  watchDir(path.join(root, "claude-bridge"), "claude");
-}
-
-app.whenReady().then(() => {
-  const root = workspaceRoot();
-  ensureWorkspace(root);
-  const win = createWindow();
-
-  ipcMain.handle("kontoret:get-config", () => {
-    const cfg = readConfig();
-    return {
-      ...cfg,
-      hasWebhookSecret: Boolean(process.env[cfg.grokWebhookSecretEnv]),
-    };
+  const emit = (channel: string, data: unknown) => { if (!win.isDestroyed()) win.webContents.send(channel, data); };
+  control = new Control(root, cfg, {
+    emit: (s) => emit("kontoret:state", s),
+    openPath: (p) => shell.openPath(p),
+    notify: (title, body) => { if (!win.isFocused() && Notification.isSupported()) new Notification({ title, body, silent: true }).show(); },
   });
+  const c = control, str = (v: unknown, n = 200) => (typeof v === "string" ? v.slice(0, n) : "");
 
+  ipcMain.handle("kontoret:get-state", () => c.state());
+  ipcMain.handle("kontoret:desk-detail", (_e, d) => c.detail(str(d)));
+  ipcMain.handle("kontoret:task-create", (_e, p) => c.create(str(p?.deskId), str(p?.prompt, 4000), (Array.isArray(p?.runners) ? p.runners : []) as Runner[]));
+  ipcMain.handle("kontoret:task-reroute", (_e, p) => c.reroute(str(p?.taskId), str(p?.runner) as Runner));
+  ipcMain.handle("kontoret:task-cancel", (_e, id) => c.cancel(str(id)));
+  ipcMain.handle("kontoret:task-accept", (_e, id) => c.accept(str(id)));
+  ipcMain.handle("kontoret:task-seen", (_e, id) => c.seen(str(id)));
+  ipcMain.handle("kontoret:local-done", (_e, id) => c.seen(str(id)));
+  ipcMain.handle("kontoret:task-answer", (_e, p) => c.answer(str(p?.taskId), str(p?.askId), { yes: p?.yes === true, always: p?.always === true, choice: str(p?.choice, 500) || undefined }));
+  ipcMain.handle("kontoret:approval-decide", (_e, p) => c.decide(str(p?.taskId), p?.decision === "approved" ? "approved" : "rejected"));
+  ipcMain.handle("kontoret:handoff", (_e, d) => c.handoff(str(d)));
+  ipcMain.handle("kontoret:open-desk-folder", (_e, d) => c.openFolder(str(d)));
+  ipcMain.handle("kontoret:guardian-audit", (_e, t) => c.guardian(str(t, 20)));
+  ipcMain.handle("kontoret:claude-setup", async () => {
+    const bin = findClaude(cfg.claudeBin);
+    if (!bin) await shell.openExternal("https://code.claude.com/docs/en/setup");
+    else await new Promise<void>((ok) => { const p = spawn(bin, ["auth", "login"], { env: claudeEnv(), stdio: "ignore" }); p.on("exit", () => ok()); p.on("error", () => ok()); });
+    await c.recheck();
+  });
+  ipcMain.handle("kontoret:claude-recheck", () => c.recheck());
+
+  // Music: only files the owner picked, or files in the jukebox folder, can be read
+  const picked = new Set<string>();
   ipcMain.handle("kontoret:pick-audio", async () => {
-    const result = await dialog.showOpenDialog(win, {
-      properties: ["openFile", "multiSelections"],
-      filters: [{ name: "Audio", extensions: ["mp3", "wav", "ogg"] }],
+    const r = await dialog.showOpenDialog(win, { properties: ["openFile", "multiSelections"], defaultPath: app.getPath("music"), filters: [{ name: "Musik", extensions: ["mp3", "wav", "ogg", "m4a", "flac"] }] });
+    if (r.canceled) return [];
+    fs.mkdirSync(cfg.jukeboxFolder, { recursive: true });
+    return r.filePaths.map((f) => { // kept in the jukebox, so the music is there tomorrow too
+      const to = path.join(cfg.jukeboxFolder, path.basename(f));
+      try { if (!fs.existsSync(to)) fs.copyFileSync(f, to); return to; } catch { picked.add(f); return f; }
     });
-    return result.canceled ? [] : result.filePaths;
+  });
+  ipcMain.handle("kontoret:list-jukebox", () => (fs.existsSync(cfg.jukeboxFolder) ? fs.readdirSync(cfg.jukeboxFolder).filter((f) => AUDIO.test(f)).map((f) => path.join(cfg.jukeboxFolder, f)) : []));
+  ipcMain.handle("kontoret:read-audio", (_e, f) => {
+    const file = path.resolve(str(f, 2000));
+    if (!AUDIO.test(file) || !(picked.has(file) || inside(cfg.jukeboxFolder, file))) throw new Error("Filen må ikke læses");
+    return fs.promises.readFile(file);
   });
 
-  ipcMain.handle("kontoret:read-file", async (_e, filePath: string) => {
-    const resolved = path.resolve(filePath);
-    const allowed = [root, app.getPath("userData"), app.getPath("music")];
-    if (!allowed.some((base) => resolved.startsWith(path.resolve(base)))) {
-      throw new Error("path blocked");
-    }
-    return fs.readFileSync(resolved);
-  });
-
-  ipcMain.handle("kontoret:list-jukebox", () => {
-    const folder = readConfig().jukeboxFolder;
-    if (!fs.existsSync(folder)) return [];
-    return fs
-      .readdirSync(folder)
-      .filter((f) => /\.(mp3|wav|ogg)$/i.test(f))
-      .map((f) => path.join(folder, f));
-  });
-
-  ipcMain.handle("kontoret:watch-workspace", () => {
-    watchTree(root, win);
-  });
-
-  ipcMain.handle("kontoret:claude-note", (_e, deskId: string, note: string) => {
-    const dir = path.join(root, "claude-bridge", deskId);
+  await c.start();
+  const watch = (dir: string, source: "claude" | "grok" | "inbox") => {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "note.md"), note, "utf8");
-  });
-
-  ipcMain.handle("kontoret:grok-prompt", async (_e, payload: Record<string, unknown>) => {
-    const cfg = readConfig();
-    if (!cfg.grokWebhookUrl) return { ok: false, error: "Webhook mangler" };
-    const secret = process.env[cfg.grokWebhookSecretEnv] ?? "";
+    const later = new Map<string, NodeJS.Timeout>();
     try {
-      const res = await fetch(cfg.grokWebhookUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
-        },
-        body: JSON.stringify(payload),
-      });
-      return { ok: res.ok, error: res.ok ? undefined : `HTTP ${res.status}` };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : "Netværk" };
-    }
-  });
+      fs.watch(dir, { recursive: true }, (_ev, name) => {
+        if (!name || /\.tmp$/.test(name)) return;
+        const file = path.join(dir, name);
+        clearTimeout(later.get(file));
+        later.set(file, setTimeout(() => { later.delete(file); if (fs.existsSync(file)) c.onFile(source, file); }, 250)); // let the writer finish
+      }).on("error", () => undefined);
+    } catch { /* the 20 second tick still reads the inbox */ }
+  };
+  watch(path.join(root, "claude-bridge"), "claude");
+  watch(c.grokDir, "grok");
+  watch(path.join(root, "departments"), "inbox");
+
+  const dev = process.env.VITE_DEV_SERVER_URL ?? (process.env.KONTORET_DEV ? "http://127.0.0.1:5173" : "");
+  await win.loadURL(dev || "kontoret://app/index.html");
 });
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
-});
+app.on("before-quit", () => control?.stop());
+app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });

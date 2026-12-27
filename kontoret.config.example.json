@@ -1,10 +1,17 @@
 {
   "grokWebhookUrl": "",
   "grokWebhookSecretEnv": "ROUTINE_WEBHOOK_SECRET",
-  "workspaceRoot": "",
+  "driveSyncRoot": "",
   "jukeboxFolder": "",
-  "guardianAngels": {
-    "enabled": true,
-    "visitsPerMonth": 2
-  }
+  "gamesRoot": "",
+  "projectWorkspaces": {
+    "nf_hyperdome": "",
+    "nf_redline": "",
+    "nf_malecon": "",
+    "nf_stormwatch": "",
+    "nf_paused": ""
+  },
+  "claudeBin": "",
+  "claudeMaxTurns": 40,
+  "autoHandoffToClaude": false
 }

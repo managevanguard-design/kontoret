@@ -1,53 +1,35 @@
 /// <reference types="vite/client" />
+import type { Runner } from "./shared/registry";
+import type { DeskDetail, Finding, KontoretState } from "./shared/types";
 
-export type DeskStatus = "working" | "waiting" | "paused";
-
-export interface DeskState {
-  deskId: string;
-  title: string;
-  project: string;
-  status: DeskStatus;
-  summary: string;
-  owner: "claude" | "grok" | "idle";
-  screenTexture?: string;
-}
-
-export interface InboxCard {
-  id: string;
-  title: string;
-  lines: string[];
-  tag?: string;
-  createdAt: string;
-}
-
-export interface GrokPromptPayload {
-  deskId: string;
-  floor: number;
-  project: string;
-  prompt: string;
-  replyFolder: string;
-}
+export interface InboxCard { id: string; title: string; lines: string[]; createdAt: string }
+type Ok = Promise<{ ok: boolean; error?: string }>;
 
 export interface KontoretNative {
-  isElectron: true;
-  getConfig: () => Promise<Record<string, unknown>>;
-  pickAudioFiles: () => Promise<string[]>;
-  readLocalFile: (filePath: string) => Promise<ArrayBuffer>;
-  listJukeboxFolder: () => Promise<string[]>;
-  watchWorkspace: () => Promise<void>;
-  onBridgeEvent: (cb: (event: BridgeEvent) => void) => () => void;
-  sendGrokPrompt: (payload: GrokPromptPayload) => Promise<{ ok: boolean; error?: string }>;
-  writeClaudeNote: (deskId: string, note: string) => Promise<void>;
-}
-
-export interface BridgeEvent {
-  kind: "status" | "asset" | "claude";
-  deskId: string;
-  path: string;
-  payload?: unknown;
+  getState(): Promise<KontoretState>;
+  onState(cb: (s: KontoretState) => void): () => void;
+  deskDetail(deskId: string): Promise<DeskDetail>;
+  createTask(p: { deskId: string; prompt: string; runners: Runner[] }): Ok;
+  reroute(p: { taskId: string; runner: Runner }): Ok;
+  cancel(taskId: string): Ok;
+  accept(taskId: string): Ok;
+  seen(taskId: string): Ok;
+  answer(p: { taskId: string; askId: string; yes: boolean; always?: boolean; choice?: string }): Ok;
+  decide(p: { taskId: string; decision: "approved" | "rejected" }): Ok;
+  handoff(deskId: string): Ok;
+  openFolder(deskId: string): Ok;
+  audit(trigger: string): Promise<{ findings: Finding[] }>;
+  claudeSetup(): Promise<void>;
+  claudeRecheck(): Promise<void>;
+  pickAudio(): Promise<string[]>;
+  listJukebox(): Promise<string[]>;
+  readAudio(path: string): Promise<ArrayBuffer>;
 }
 
 declare global {
+  /** Model files present at build time, with their sizes */
+  const __MODELS__: Record<string, number>;
+  const __SCREENS__: string[];
   interface Window {
     kontoret?: KontoretNative;
     __KONTORET_READY__?: boolean;

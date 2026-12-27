@@ -1,45 +1,21 @@
 import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
-import { box, cyl, mesh } from "../engine/geometry";
+import { cyl, mesh } from "../engine/geometry";
 
+/** Jointed desk lamp. The head points to +x and shines down on the desk. */
 export function createArchitectLamp(mats: MaterialLibrary): THREE.Group {
   const g = new THREE.Group();
-  g.name = "lamp_architect_desk";
-
-  const base = cyl(0.09, 0.1, 0.022, mats.obsidian, 28);
-  base.position.y = 0.011;
-  g.add(base);
-
-  const stem = cyl(0.012, 0.012, 0.28, mats.brass, 12);
-  stem.position.set(0, 0.16, -0.02);
-  g.add(stem);
-
-  const joint1 = mesh(new THREE.SphereGeometry(0.018, 12, 10), mats.brass);
-  joint1.position.set(0, 0.31, -0.02);
-  g.add(joint1);
-
-  const arm = box(0.016, 0.016, 0.26, mats.steel);
-  arm.position.set(0, 0.4, 0.1);
-  arm.rotation.x = -0.55;
-  g.add(arm);
-
-  const joint2 = mesh(new THREE.SphereGeometry(0.016, 12, 10), mats.brass);
-  joint2.position.set(0, 0.48, 0.2);
-  g.add(joint2);
-
-  const shade = mesh(new THREE.ConeGeometry(0.085, 0.12, 24, 1, true), mats.obsidian);
-  shade.position.set(0, 0.44, 0.26);
-  shade.rotation.x = Math.PI + 0.55;
-  g.add(shade);
-
-  const bulb = mesh(new THREE.SphereGeometry(0.028, 12, 10), new THREE.MeshStandardMaterial({
-    color: 0xffe0b2,
-    emissive: 0xffb86b,
-    emissiveIntensity: 2.2,
-    roughness: 0.3,
-  }), { name: "lamp_bulb_emissive", cast: false });
-  bulb.position.set(0, 0.4, 0.26);
-  g.add(bulb);
-
+  const base = cyl(0.085, 0.092, 0.024, mats.obsidian, 36); base.position.y = 0.012; g.add(base);
+  const pts = [new THREE.Vector3(0, 0.02, 0), new THREE.Vector3(-0.09, 0.27, 0), new THREE.Vector3(0.1, 0.47, 0)];
+  for (let i = 0; i < 2; i++) {
+    const a = pts[i], b = pts[i + 1], rod = cyl(0.008, 0.008, a.distanceTo(b), mats.brass, 12);
+    rod.position.copy(a).add(b).multiplyScalar(0.5); rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize()); g.add(rod);
+    const j = mesh(new THREE.SphereGeometry(0.017, 16, 12), mats.brass); j.position.copy(b); g.add(j);
+  }
+  const head = new THREE.Group(); head.position.copy(pts[2]); head.rotation.z = 0.5;
+  const shade = mesh(new THREE.LatheGeometry([[0.018, 0.02], [0.03, 0.0], [0.05, -0.02], [0.078, -0.07], [0.086, -0.1], [0.083, -0.1], [0.073, -0.068], [0.045, -0.022]].map(([x, y]) => new THREE.Vector2(x, y)), 36), shadeMat);
+  const bulb = mesh(new THREE.SphereGeometry(0.036, 18, 14), new THREE.MeshStandardMaterial({ color: 0xffe0b2, emissive: 0xffb86b, emissiveIntensity: 0 }), { name: "lamp_bulb_emissive", cast: false, receive: false });
+  bulb.position.y = -0.066; head.add(shade, bulb); g.add(head);
   return g;
 }
+const shadeMat = new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.35, metalness: 0.5, side: THREE.DoubleSide });

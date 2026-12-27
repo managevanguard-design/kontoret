@@ -6,7 +6,7 @@ export class JukeboxPlayer {
   private freq = new Uint8Array(32);
   playlist: { name: string; url: string }[] = [];
   index = 0;
-  volume = 0.7;
+  volume = Number(localStorage.getItem("kontoret.volume") ?? 0.45);
 
   constructor() {
     this.audio.preload = "auto";
@@ -19,15 +19,15 @@ export class JukeboxPlayer {
   }
 
   get currentName(): string {
-    return this.playlist[this.index]?.name ?? "Ingen spor";
+    return this.playlist[this.index]?.name ?? "Ingen musik endnu";
   }
 
   async addFiles(files: File[]): Promise<void> {
     for (const file of files) {
-      if (!/\.(mp3|wav|ogg)$/i.test(file.name)) continue;
+      if (!/\.(mp3|wav|ogg|m4a|flac)$/i.test(file.name)) continue;
       this.playlist.push({ name: file.name.replace(/\.[^.]+$/, ""), url: URL.createObjectURL(file) });
     }
-    if (this.playlist.length && this.audio.src === "") this.loadIndex(0);
+    if (this.playlist.length && !this.audio.src) this.loadIndex(0);
   }
 
   async addUrls(items: { name: string; url: string }[]): Promise<void> {
@@ -68,9 +68,14 @@ export class JukeboxPlayer {
     else void this.play();
   }
 
+  playAt(i: number): void {
+    this.loadIndex(i);
+    void this.play();
+  }
+
   next(): void {
     if (!this.playlist.length) return;
-    const was = this.playing;
+    const was = this.playing || this.audio.ended;
     this.loadIndex(this.index + 1);
     if (was) void this.play();
   }
@@ -85,6 +90,7 @@ export class JukeboxPlayer {
   setVolume(v: number): void {
     this.volume = Math.min(1, Math.max(0, v));
     this.audio.volume = this.volume;
+    localStorage.setItem("kontoret.volume", String(this.volume));
   }
 
   level(): number {
