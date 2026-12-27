@@ -2,9 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ACTIVE_FLOORS, BRIDGES, DESKS, FLOORS, deskById, floorId, type DeskDef, type Runner } from "../src/shared/registry";
-import { SCHEMA, clamp, topLamp, type Approval, type Capacity, type UsageState, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type RunnerView, type Task } from "../src/shared/types";
+import { SCHEMA, clamp, topLamp, type Approval, type Capacity, type UsageState, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type Progress, type RunnerView, type Task } from "../src/shared/types";
 import { ClaudeRun, findClaude, loggedIn, splitReply, type RunResult } from "./claudeRunner";
 import { inside, listDir, readJson, writeAtomic, writeJson } from "./files";
+import { progressFor } from "./progress";
 import { audit, writeAudit } from "./guardianAudit";
 import { jobsFor, runJob, stopJobs, type RunningJob } from "./localJobs";
 
@@ -57,6 +58,7 @@ export class Control {
   private lastTasks = new Map<number, string>();
   private spaces = new Map<string, string>();
   private closing = false;
+  private progress = new Map<string, Progress | null>();
   private grokSeen = new Map<string, number>();
 
   constructor(readonly root: string, private cfg: ControlConfig, private host: ControlHost) {
@@ -89,6 +91,7 @@ export class Control {
     for (const d of DESKS) for (const w of ["claude", "grok"] as const) this.readStatus(w, d.id, false);
     this.readInbox();
     this.bin = findClaude(this.cfg.claudeBin);
+    this.look();
     this.save();
     if (this.bin) void loggedIn(this.bin).then((v) => { this.login = v; this.save(); this.tick(); }); // the window does not wait for this
     this.timer = setInterval(() => this.tick(), 20_000);
@@ -194,9 +197,35 @@ export class Control {
     return { ok: true };
   }
 
+  /** Newest page named SPIL_….html in the game's folder */
+  private gameFile(d: DeskDef): string | null {
+    const dir = this.workspace(d), l = listDir(dir).filter((e) => e.isFile() && /^SPIL_.*\.html$/i.test(e.name)).map((e) => path.join(dir, e.name));
+    return l.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] ?? null;
+  }
+  async play(deskId: string): Promise<{ ok: boolean }> {
+    const d = deskById(deskId), f = d?.kind === "project" ? this.gameFile(d) : null;
+    if (f) await this.host.openPath(f);
+    return { ok: Boolean(f) };
+  }
+
+  /** The owner has filled in the webhook. A new Drive folder takes effect at the next start. */
+  reconfigure(url: string, secret: string): void { this.cfg = { ...this.cfg, grokWebhookUrl: url, grokWebhookSecret: secret }; this.save(); }
+  private get webhook(): boolean { return /^https?:\/\//.test(this.cfg.grokWebhookUrl); }
+
+  /** Reads again how far the games are. True when something moved. */
+  private look(): boolean {
+    let moved = false;
+    for (const d of DESKS) {
+      if (!d.match) continue;
+      const dir = this.workspace(d), p = progressFor(d, inside(path.join(this.root, "departments"), dir) ? null : dir, this.gameRoots());
+      if (JSON.stringify(p) !== JSON.stringify(this.progress.get(d.id))) { this.progress.set(d.id, p); moved = true; }
+    }
+    return moved;
+  }
+
   detail(deskId: string): DeskDetail {
     const tasks = this.tasks.filter((t) => t.deskId === deskId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 12);
-    return { tasks, asks: Object.fromEntries(tasks.flatMap((t) => (this.asks.has(t.id) ? [[t.id, this.asks.get(t.id)!]] : []))), grokFiles: this.grokFiles(deskId), jobs: deskById(deskId)?.kind === "project" ? jobsFor(this.workspace(deskById(deskId)!)) : [] };
+    return { tasks, asks: Object.fromEntries(tasks.flatMap((t) => (this.asks.has(t.id) ? [[t.id, this.asks.get(t.id)!]] : []))), grokFiles: this.grokFiles(deskId), jobs: deskById(deskId)?.kind === "project" ? jobsFor(this.workspace(deskById(deskId)!)) : [], game: deskById(deskId)?.kind === "project" && this.gameFile(deskById(deskId)!) !== null };
   }
 
   guardian(trigger: string): { findings: Finding[] } {
@@ -366,7 +395,7 @@ export class Control {
       workspacePath: `departments/${floorId(desk.floor)}/projects/${desk.folder}/`, runner: "grok", taskId: t.id, agent: t.agent, sentAt: now(),
     };
     let ok = false;
-    if (this.cfg.grokWebhookUrl) {
+    if (this.webhook) {
       try {
         const res = await fetch(this.cfg.grokWebhookUrl, {
           method: "POST", signal: AbortSignal.timeout(20_000), body: JSON.stringify(payload),
@@ -377,7 +406,7 @@ export class Control {
     }
     if (!OPEN.includes(t.status) || t.runner !== "grok") return;
     if (!ok) writeJson(path.join(this.grokDir, "outbox", `${t.id}.json`), payload);
-    if (t.status === "queued") this.patch(t, ok ? { status: "running" } : { summary: "Sendt via Drive" });
+    if (t.status === "queued") this.patch(t, ok ? { status: "running" } : { summary: this.cfg.driveSyncRoot ? "Sendt via Drive" : "Ligger klar til Grok" });
   }
 
   private tick(): void {
@@ -388,6 +417,7 @@ export class Control {
       const m = fs.statSync(path.join(this.grokDir, d.id, "status.json"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
       if (m > (this.grokSeen.get(d.id) ?? 0)) { this.grokSeen.set(d.id, m); this.readStatus("grok", d.id, true); }
     }
+    if (this.look()) this.save();
     if (this.memory.cooldownSince) {
       if (Date.now() < this.memory.retryAt) return;
       Object.assign(this.memory, { cooldownSince: null, resetsAt: null, retryAt: 0 });
@@ -458,7 +488,7 @@ export class Control {
     return {
       schemaVersion: SCHEMA, revision: this.revision, updatedAt: now(), writer: "electron",
       claude: { installed: Boolean(this.bin), loggedIn: this.login, cooldown: cool, cooldownSince: this.memory.cooldownSince, resetsAt: this.memory.resetsAt, runningTaskIds: [...this.runs.keys()], queued: open("claude").filter((t) => t.status === "queued" || t.status === "cooldown_hold").length },
-      grok: { transport: this.cfg.grokWebhookUrl ? "webhook" : "drive", webhookConfigured: Boolean(this.cfg.grokWebhookUrl), activeTasks: open("grok").length },
+      grok: { transport: this.webhook ? "webhook" : "drive", webhookConfigured: this.webhook, connected: this.webhook || Boolean(this.cfg.driveSyncRoot), activeTasks: open("grok").length },
       localPc: { openTasks: open("local_pc").length },
       usage: this.usage(),
       floors: FLOORS.map((f) => ({ ...f })), desks,
@@ -476,6 +506,7 @@ export class Control {
     return {
       id: d.id, floor: d.floor, title: d.title, project: d.project, kind: d.kind, bridges: [...BRIDGES], workspacePath: d.kind === "project" ? this.workspace(d) : "",
       defaultRunner: d.defaultRunner, defaultAgent: d.defaultAgent, state: lamp === "warm" ? "working" : lamp === "off" ? "paused" : "waiting", lamp,
+      active: Boolean(d.match) && !this.progress.get(d.id)?.paused, progress: this.progress.get(d.id) ?? null,
       badge: shared ? "Delt mappe" : top?.badge ?? "Ledig", summary: top?.summary || last?.summary || "", runners, activeTaskIds: live.map((t) => t.id), updatedAt: last?.updatedAt ?? "",
     };
   }
@@ -503,6 +534,11 @@ export class Control {
     return { state: "idle", lamp: "off", badge: "Ledig", taskId: null, summary: "" };
   }
 
+  private gameRoots(): string[] {
+    const home = os.homedir();
+    return [this.cfg.gamesRoot, path.join(home, "Downloads", "pf-studio", "pf-studio", "produktion"), path.join(home, "Documents", "pf-studio", "produktion")].filter(Boolean);
+  }
+
   /** Config first, then an existing game folder on this computer, then a new folder in the office's own files */
   workspace(d: DeskDef): string {
     const known = this.spaces.get(d.id);
@@ -510,9 +546,8 @@ export class Control {
     const own = this.cfg.projectWorkspaces[d.id];
     let dir = own && fs.existsSync(own) ? own : "";
     if (!dir && d.match) {
-      const home = os.homedir(), roots = [this.cfg.gamesRoot, path.join(home, "Downloads", "pf-studio", "pf-studio", "produktion"), path.join(home, "Documents", "pf-studio", "produktion")];
-      for (const r of roots) {
-        const hit = r && listDir(r).find((e) => e.isDirectory() && d.match!.test(e.name));
+      for (const r of this.gameRoots()) {
+        const hit = listDir(r).find((e) => e.isDirectory() && d.match!.test(e.name));
         if (!hit) continue;
         dir = path.join(r, hit.name);
         const inner = listDir(dir); // unpacked twice: the game lies one folder further in

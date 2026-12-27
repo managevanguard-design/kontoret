@@ -213,7 +213,7 @@
         "walls": "mat_raw_concrete",
         "floor": "mat_dark_studio_floor",
         "ceilingModule": "models/ceiling_slat_module.glb",
-        "windowBackdrop": "textures/env_harbor_night_panorama.png"
+        "windowBackdrop": "hdri/shanghai_bund_2k.hdr"
       },
       "spawnPoint": {
         "pos": [
@@ -345,7 +345,7 @@
         },
         {
           "id": "poster_1",
-          "texture": "textures/poster_nf_1.png",
+          "texture": "posters/poster_nf_hyperdome.webp",
           "pos": [
             -6.92,
             1.75,
@@ -359,7 +359,7 @@
         },
         {
           "id": "poster_2",
-          "texture": "textures/poster_nf_2.png",
+          "texture": "posters/poster_nf_redline.webp",
           "pos": [
             -6.92,
             1.75,
@@ -373,7 +373,7 @@
         },
         {
           "id": "poster_3",
-          "texture": "textures/poster_nf_3.png",
+          "texture": "posters/poster_nf_malecon.webp",
           "pos": [
             -6.92,
             1.75,

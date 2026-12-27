@@ -90,6 +90,14 @@ void app.whenReady().then(async () => {
   });
   ipcMain.handle("kontoret:claude-recheck", () => c.recheck());
 
+  ipcMain.handle("kontoret:play", (_e, d) => c.play(str(d)));
+  ipcMain.handle("kontoret:config-open", async () => {
+    const file = path.join(root, "kontoret.config.json");
+    if (!fs.existsSync(file)) fs.copyFileSync(path.resolve(here, "..", "kontoret.config.example.json"), file);
+    if (await shell.openPath(file)) shell.showItemInFolder(file); // no program for .json
+  });
+  ipcMain.handle("kontoret:config-reload", () => { const n = readConfig(root); c.reconfigure(n.grokWebhookUrl, n.grokWebhookSecret); });
+
   // Music: only files the owner picked, or files in the jukebox folder, can be read
   const picked = new Set<string>();
   ipcMain.handle("kontoret:pick-audio", async () => {

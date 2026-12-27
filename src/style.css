@@ -54,3 +54,7 @@ input[type=range] { width: 100%; accent-color: var(--warm); }
 .dot.g-green { background: #8fc98a; } .dot.g-yellow { background: #f2c94c; } .dot.g-red { background: #ef6a50; }
 .pills.two { grid-template-columns: 1fr 1fr; } .why:empty { display: none; } .why { color: var(--warm); }
 .check { display: flex; align-items: center; gap: 8px; pointer-events: auto; cursor: pointer; } .check input { width: 18px; height: 18px; accent-color: var(--warm); }
+.engines { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; } .engines button { display: grid; gap: 2px; padding: 9px 11px; text-align: left; background: var(--lift); border: 1px solid transparent; } .engines b { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 15px; white-space: nowrap; } .engines small { font-size: 13px; color: var(--soft); }
+.engines .on { background: #3b3631; border-color: var(--warm); } .engines .both { grid-column: 1 / -1; min-height: 34px; padding: 4px; text-align: center; font-size: 14px; color: var(--soft); } .engines .both.on { color: var(--text); }
+.quick { display: flex; flex-wrap: wrap; gap: 6px; } .quick button { min-height: 36px; padding: 0 12px; font-size: 15px; }
+.progress { display: grid; gap: 7px; font-size: 15px; } .between { display: flex; justify-content: space-between; gap: 10px; } .steps { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; } .steps i { height: 8px; border-radius: 2px; background: #2c2925; } .steps .done { background: var(--warm); } .steps .now { background: #7d5b36; }

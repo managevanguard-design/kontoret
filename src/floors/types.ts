@@ -6,7 +6,8 @@ export interface DeskRig {
   desk: THREE.Group;
   bulb: THREE.Mesh | null;
   spot: THREE.SpotLight;
-  glow: THREE.PointLight;
+  /** Lamp in the ceiling that makes the desk an island */
+  glow: THREE.SpotLight;
   bounce: THREE.PointLight;
   bounceOn: number;
   haze: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
@@ -25,7 +26,6 @@ export interface FloorBuild {
   angels: THREE.Group;
   jukebox: THREE.Group | null;
   desks: DeskRig[];
-  masterScreen: THREE.Mesh | null;
   pinboard: THREE.Mesh | null;
   interactives: THREE.Object3D[];
 }

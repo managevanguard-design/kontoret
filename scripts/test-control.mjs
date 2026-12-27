@@ -8,9 +8,9 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret-")), out = path.join(dir, "t.mjs");
-await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export * from "./electron/guardianAudit";export * from "./src/shared/router";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
+await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export * from "./electron/guardianAudit";export * from "./src/shared/router";export * from "./src/shared/registry";export * from "./electron/progress";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
 process.env.NF_PANEL = "18770"; process.env.LOCALAPPDATA = dir;
-const { Control, parseReset, splitReply, audit, brief, route, heavyForGrok } = await import(pathToFileURL(out));
+const { Control, parseReset, splitReply, audit, brief, route, heavyForGrok, DESKS, progressFor } = await import(pathToFileURL(out));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const now = new Date("2026-12-27T20:00:00");
@@ -74,6 +74,18 @@ c.accept(sug.id); await wait(120); assert.equal(fs.existsSync(path.join(root, "g
 c.setGrok("red"); const h2 = c.create("nf_paused", "Research", ["grok"], { hold: true }).taskIds[0], gp = path.join(root, "grok-bridge/nf_paused"); fs.mkdirSync(gp, { recursive: true });
 fs.writeFileSync(path.join(gp, "status.json"), "\ufeff" + JSON.stringify({ state: "waiting", summary: "Klar", updatedAt: new Date(Date.now() + 1000).toISOString() })); c.onFile("grok", path.join(gp, "status.json")); await wait(120);
 assert.equal(c.detail("nf_paused").tasks.find((t) => t.id === h2).status, "queued"); assert.equal(c.detail("nf_paused").tasks.find((t) => t.id === sug.id).status, "done"); c.cancel(h2);
+// How far a game is comes from its own files: TRIN_4.md is built, so three gates are passed
+const G = path.join(dir, "produktion/12_redline"); fs.mkdirSync(G); fs.writeFileSync(path.join(G, "TRIN_1_3.md"), ""); fs.writeFileSync(path.join(G, "TRIN_4.md"), "# Trin 4"); fs.writeFileSync(path.join(G, "START_HER.md"), "**Status: trin 4, den spilbare kerne, er lavet og venter på Peters ja.**");
+const defs = Object.fromEntries(DESKS.map((d) => [d.id, d])), R = [path.join(dir, "produktion")];
+let pr = progressFor(defs.nf_redline, G, R); assert.deepEqual([pr.step, pr.pct, pr.waits], [4, 33, true]);
+assert.equal(progressFor(defs.nf_hyperdome, null, R), null); assert.equal(progressFor(defs.nf_grok_visuals, null, R), null);
+fs.writeFileSync(path.join(dir, "produktion/VAERKSTED/studie.json"), JSON.stringify({ spil: [{ id: "pf_001", navn: "Stormwatch", mappe: "../02_stormwatch", note: "Afvist i første runde.", flueben: ["ide", "navn", "prototype", "stil", "kerne", "matematik"] }, { id: "pf_005_neon_katana", flueben: ["ide"] }] }));
+pr = progressFor(defs.nf_stormwatch, null, R); assert.deepEqual([pr.step, pr.pct, pr.note], [5, 56, "Afvist i første runde."]);
+const rep = path.join(dir, "produktion/VAERKSTED/rapporter/pf_005_neon_katana"); fs.mkdirSync(rep, { recursive: true });
+fs.writeFileSync(path.join(rep, "status.json"), JSON.stringify({ flueben: ["grafik", "ide", "lyd", "stil", "telefon"], punkter: { "Spillet kan bygges": { g: "Spil", ok: true }, RTP: { g: "Matematik", ok: true } } }));
+pr = progressFor(defs.nf_paused, null, R); assert.deepEqual([pr.step, pr.pct], [9, 89]);
+assert.equal(c.state().desks.nf_malecon.active, true); assert.equal(c.state().desks.nf_grok_visuals.active, false);
+assert.equal(c.state().grok.connected, false); c.reconfigure("https://eksempel.dk/hook", ""); await wait(120); assert.equal(c.state().grok.connected, true); c.reconfigure("", "");
 // Traffic light and queue
 const usage = () => JSON.parse(fs.readFileSync(path.join(root, "usage-state.json")));
 c.setGrok("red"); const held = c.create("nf_redline", "Research om dueller", ["grok"], { hold: true }).taskIds[0]; await wait(120);

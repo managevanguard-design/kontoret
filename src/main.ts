@@ -11,9 +11,8 @@ import { FirstPerson } from "./player/controls";
 import { setElevatorOpen } from "./props/elevator";
 import { pulseJukebox } from "./props/jukebox";
 import { deskById } from "./shared/registry";
-import type { Finding, KontoretState, Lamp } from "./shared/types";
-import { Hud, claudeLine, readTracks } from "./ui/hud";
-import { MasterScreen } from "./ui/screens";
+import { STEPS, type Finding, type KontoretState, type Lamp } from "./shared/types";
+import { Hud, readTracks } from "./ui/hud";
 
 const query = new URLSearchParams(location.search), shot = query.get("shot");
 /** ?shot=floor0&cam=x,y,z,tx,ty,tz photographs a corner */
@@ -45,7 +44,6 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const ray = new THREE.Raycaster(), centre = new THREE.Vector2(0, 0), clock = new THREE.Clock();
 let floor: 0 | 1 = shot === "floor1" ? 1 : 0;
 let floors: [FloorBuild, FloorBuild] | null = null;
-let master: MasterScreen | null = null;
 let postfx: PostFx | null = null;
 let state: KontoretState | null = null;
 let cursor = -1, moving = false, aim: THREE.Object3D | null = null, aimAt = 0;
@@ -59,7 +57,6 @@ async function boot(): Promise<void> {
   floors = [await buildFloor0(mats), await buildFloor1(mats)];
   for (const b of floors) b.group.traverse((o) => { if ((o as THREE.Light).isLight) (o as THREE.Light).intensity *= 1.45; }); // the lamps make up for the darker exposure
   scene.add(floors[0].group, floors[1].group);
-  if (floors[0].masterScreen) master = new MasterScreen(floors[0].masterScreen);
   postfx = createPostFx(renderer, scene, camera);
   if (shot) { hud.shotMode(); demo(); } else postfx.setQuality("medium");
   enter(floor);
@@ -73,23 +70,23 @@ async function boot(): Promise<void> {
   animate();
 }
 
-/** Lamps for screenshots and the browser preview, like the concept render: three lit desks and dark ones */
+/** Desks for screenshots and the browser preview: every game has its lamp on, and one is being worked on */
 function demo(): void {
-  const lamps = { nf_hyperdome: "warm", nf_malecon: "amber_pulse", nf_stormwatch: "warm", nf_redline: "warm" } as Record<string, "warm" | "amber_pulse" | undefined>;
-  const desks = Object.fromEntries((floors?.[1].desks ?? []).map(({ deskId }) => { const lamp: Lamp = lamps[deskId] ?? "off"; return [deskId, { id: deskId, title: deskById(deskId)!.title, kind: "project", floor: 1, lamp, badge: lamp === "off" ? "Ledig" : lamp === "warm" ? "Arbejder" : "Venter dig", summary: "", state: lamp === "off" ? "paused" : lamp === "warm" ? "working" : "waiting" }]; }));
+  const step: Record<string, number> = { nf_redline: 4, nf_malecon: 6, nf_stormwatch: 5, nf_paused: 9 };
+  const lamps = { nf_malecon: "warm" } as Record<string, "warm" | "amber_pulse" | undefined>;
+  const desks = Object.fromEntries((floors?.[1].desks ?? []).map(({ deskId }) => { const lamp: Lamp = lamps[deskId] ?? "off"; return [deskId, { id: deskId, title: deskById(deskId)!.title, kind: "project", floor: 1, lamp, badge: lamp === "off" ? "Ledig" : lamp === "warm" ? "Arbejder" : "Venter dig", summary: "", active: deskId !== "nf_grok_visuals", progress: step[deskId] ? { step: step[deskId], name: STEPS[step[deskId] - 1], done: Array.from({ length: step[deskId] - 1 }, (_x, i) => i + 1), pct: Math.round(((step[deskId] - 1) / 9) * 100), waits: false, note: "", paused: false } : null, state: lamp === "off" ? "paused" : lamp === "warm" ? "working" : "waiting" }]; }));
   apply({ desks, approvals: [], usage: { grokCapacity: "green", queue: [] }, localPc: { openTasks: 0 }, claude: { installed: true, loggedIn: true, cooldown: false, runningTaskIds: [], queued: 0 } } as unknown as KontoretState);
 }
 
 function apply(s: KontoretState): void {
   state = s;
   for (const r of floors?.[1].desks ?? []) if (s.desks[r.deskId]) r.screens.draw(s.desks[r.deskId]);
-  master?.draw(s, claudeLine(s));
   hud.update(s, floor);
 }
 
 function enter(f: 0 | 1): void {
   if (!floors) return;
-  floor = f;
+  floor = f; scene.environmentIntensity = f ? 0.24 : 0.12; // the lobby is darker than the studio
   floors.forEach((b, i) => { b.group.visible = i === f; });
   renderer.shadowMap.needsUpdate = true;
   const b = floors[f];

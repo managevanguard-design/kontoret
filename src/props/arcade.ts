@@ -24,8 +24,8 @@ export function createArcade(mats: MaterialLibrary): THREE.Group {
 
   const marquee = box(0.5, 0.08, 0.02, new THREE.MeshStandardMaterial({
     color: 0xc8a165,
-    emissive: 0xc8a165,
-    emissiveIntensity: 0.35,
+    emissive: 0xff9a3c,
+    emissiveIntensity: 0.3,
     metalness: 0.8,
     roughness: 0.35,
   }));
@@ -34,8 +34,8 @@ export function createArcade(mats: MaterialLibrary): THREE.Group {
 
   const screen = box(0.5, 0.38, 0.02, new THREE.MeshStandardMaterial({
     color: 0x1a1208,
-    emissive: 0xc8a165,
-    emissiveIntensity: 0.7,
+    emissive: 0xff8a2c,
+    emissiveIntensity: 0.22,
     roughness: 0.25,
   }), "arcade_screen");
   screen.position.set(0, 1.28, 0.28);

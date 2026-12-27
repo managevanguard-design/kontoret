@@ -28,11 +28,24 @@ Hvert bord er en mappe, som Claude, Grok og Lokal PC deler. Man vælger pr. opga
 
 - **Claude**: den lokale Claude Code på ejerens eget login. Én ad gangen. Den må læse og rette i spillets mappe. Alt andet spørger den om i panelet.
 - **Grok**: webhook, ellers en fil i `grok-bridge/outbox/`. Leverancer kopieres til `<spil>/_incoming/grok/<taskId>/`.
+- **Mangler Grok webhook?** Vælg Grok på bordet, og tryk "Åbn indstillinger". Udfyld `grokWebhookUrl`, gem, og tryk "Tjek igen".
 - **Lokal PC**: åbner mappen, og opgaven venter, til man trykker Færdig.
 - **Forbrugsgrænse**: køen bliver liggende og fortsætter selv. Egnede opgaver kan sendes til Grok.
 - **Udgivelse, priser, beskeder og køb** kræver altid Godkend.
 
 Spilmapper findes selv i `Downloads/pf-studio/pf-studio/produktion`. Ellers sæt `gamesRoot` eller `projectWorkspaces` i `kontoret.config.json` (se eksemplet).
+
+## Fremdrift på bordet
+
+Trin og procent læses fra spillets egne filer efter de ni trin i `MASTER_PIPELINE.md` (`electron/progress.ts`):
+
+1. `TRIN_4.md` betyder, at trin 4 er bygget og venter på sin port. Trin 1-3 tæller som færdige.
+2. Ellers bruges fluebenene i værkstedets `studie.json` og `rapporter/<spil>/status.json`.
+3. Ellers tæller mapperne `design`, `matematik`, `grafik` og `frontend`.
+
+Kun trin med bestået port giver procent. Bordlampen er tændt, når bordet har et spil, og pulserer, når en opgave kører.
+
+Overblik åbnes med M, Tab eller messingtavlen ved elevatoren i lobbyen.
 
 ## Koden
 
@@ -55,7 +68,9 @@ Spilmapper findes selv i `Downloads/pf-studio/pf-studio/produktion`. Ellers sæt
 
 ## Møbler, teksturer og lys
 
-- Modellerne i `public/assets/models/` hedder det samme som i Groks pakker, men er komprimeret (1K WebP, planter og bøger med færre trekanter). Nye filer: `npx @gltf-transform/cli resize`, `webp` og eventuelt `simplify`.
+- De 13 CC0-modeller er fjernet i 0.4.0, fordi de ikke passede til stilen. De ligger stadig i git-historikken.
+- Boards på hjul og plakater: `public/assets/boards/board_<deskId>.webp` og `public/assets/posters/poster_<deskId>.webp`. Skift en fil med samme navn for at skifte billedet.
+- Bag ruderne er kun mørk nat. Byen med de farvede lys er spejlingen i glasset.
 - Teksturerne er 2K WebP i `public/assets/materials/`. Natspejlingen er `public/assets/hdri/shanghai_bund_2k.hdr`.
 - Af de 5 valgfrie modeller bruges den buede jukebox og kruset. Alt er CC0 eller lavet til Kontoret.
 - `?shot=floor0&cam=x,y,z,tx,ty,tz` tager et billede fra et bestemt sted.

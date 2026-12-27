@@ -20,6 +20,9 @@ export interface KontoretNative {
   decide(p: { taskId: string; decision: "approved" | "rejected" }): Ok;
   handoff(deskId: string): Ok;
   openFolder(deskId: string): Ok;
+  play(deskId: string): Ok;
+  openConfig(): Promise<void>;
+  reloadConfig(): Promise<void>;
   audit(trigger: string): Promise<{ findings: Finding[] }>;
   claudeSetup(): Promise<void>;
   claudeRecheck(): Promise<void>;

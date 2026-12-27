@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { DeskView, KontoretState } from "../shared/types";
+import type { DeskView } from "../shared/types";
 
 const FONT = '"Segoe UI", system-ui, sans-serif';
 export const LAMP_COLOR = { off: "#6f675c", warm: "#ffb86b", amber_pulse: "#f59e0b", soft_white: "#ffe0b2" } as const;
@@ -29,25 +29,18 @@ export class DeskScreens {
   constructor(private main: THREE.Mesh, private side: THREE.Mesh, private art: THREE.Texture | null) { [this.c, this.tex] = canvas(); }
   setArt(t: THREE.Texture): void { this.art = t; this.last = ""; }
   draw(d: DeskView): void {
-    const key = [d.title, d.badge, d.summary, d.lamp].join("|"); if (key === this.last) return; this.last = key;
+    const key = [d.title, d.badge, d.summary, d.lamp, d.active, d.progress?.pct, d.progress?.step].join("|"); if (key === this.last) return; this.last = key;
     const x = this.c.getContext("2d")!; x.fillStyle = "#0c0f13"; x.fillRect(0, 0, 896, 504); x.textBaseline = "top";
     x.fillStyle = "#e8e0d4"; x.font = `600 76px ${FONT}`; x.fillText(d.title, 56, 56, 784);
     x.fillStyle = LAMP_COLOR[d.lamp]; x.beginPath(); x.arc(76, 204, 18, 0, 7); x.fill(); x.font = `600 48px ${FONT}`; x.fillText(d.badge, 112, 172);
-    x.fillStyle = "#b9ae9f"; x.font = `400 44px ${FONT}`; wrap(x, d.summary, 56, 284, 784, 58, 3);
+    x.fillStyle = "#b9ae9f"; x.font = `400 44px ${FONT}`; const p = d.progress; wrap(x, d.summary, 56, 262, 784, 54, p ? 2 : 3);
+    if (p) {
+      x.fillStyle = "#b9ae9f"; x.font = `400 40px ${FONT}`; x.fillText(`Trin ${p.step} af 9 · ${p.name}`, 56, 384, 640); x.fillStyle = "#e8e0d4"; x.font = `600 40px ${FONT}`; x.textAlign = "right"; x.fillText(`${p.pct} %`, 840, 384); x.textAlign = "left";
+      for (let i = 0; i < 9; i++) { x.fillStyle = p.done.includes(i + 1) ? "#ffb86b" : i + 1 === p.step ? "#7d5b36" : "#2c2925"; x.fillRect(56 + i * 88, 444, 80, 14); }
+    }
+    const lit = d.lamp !== "off" || d.active;
     this.tex.needsUpdate = true;
-    show(this.main, this.tex, d.lamp === "off" ? 0.14 : 0.95);
-    if (this.art) show(this.side, this.art, d.lamp === "off" ? 0.12 : this.artPower); else (this.side.material as THREE.MeshStandardMaterial).emissiveIntensity = 0;
-  }
-}
-
-export class MasterScreen {
-  private c: HTMLCanvasElement; private tex: THREE.CanvasTexture; private last = "";
-  constructor(private m: THREE.Mesh) { [this.c, this.tex] = canvas(); }
-  draw(s: KontoretState, claude: string): void {
-    const l = Object.values(s.desks).filter((d) => d.kind === "project"), wait = l.filter((d) => d.state === "waiting").length, work = l.filter((d) => d.state === "working").length, key = [wait, work, claude].join(); if (key === this.last) return; this.last = key;
-    const x = this.c.getContext("2d")!; x.fillStyle = "#0c0f13"; x.fillRect(0, 0, 896, 504); x.textBaseline = "top";
-    x.fillStyle = wait ? LAMP_COLOR.amber_pulse : "#e8e0d4"; x.font = `600 190px ${FONT}`; x.fillText(String(wait), 56, 24); x.fillStyle = "#e8e0d4"; x.font = `600 56px ${FONT}`; x.fillText("venter på dig", 56, 238);
-    x.fillStyle = "#b9ae9f"; x.font = `400 46px ${FONT}`; x.fillText(`${work} arbejder`, 56, 340); x.fillText(claude, 56, 404, 784);
-    this.tex.needsUpdate = true; show(this.m, this.tex, 0.95);
+    show(this.main, this.tex, lit ? 0.95 : 0.14);
+    if (this.art) show(this.side, this.art, lit ? this.artPower : 0.12); else (this.side.material as THREE.MeshStandardMaterial).emissiveIntensity = 0;
   }
 }

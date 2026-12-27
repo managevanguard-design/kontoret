@@ -1,7 +1,7 @@
 {
   "name": "kontoret",
   "productName": "Kontoret",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Kontoret 3D — lokal Electron-app for Etage 0 (Garage & Lobby) og Etage 1 (Night Ferry Games).",
   "author": "Kontoret",
   "private": true,

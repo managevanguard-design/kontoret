@@ -1,11 +1,10 @@
 import type { JukeboxPlayer } from "../audio/jukebox";
 import { FLOORS, deskById, type Runner } from "../shared/registry";
 import { heavyForGrok, jobFor, route } from "../shared/router";
-import type { Ask, Capacity, DeskDetail, DeskView, Finding, KontoretState, Lamp, Task } from "../shared/types";
+import { STEPS, type Ask, type Capacity, type DeskDetail, type DeskView, type Finding, type KontoretState, type Lamp, type Progress, type Task } from "../shared/types";
 import type { KontoretNative } from "../vite-env";
 
 type Pill = Runner | "both";
-const PILLS: [Pill, string][] = [["claude", "Claude"], ["grok", "Grok"], ["local_pc", "Lokal PC"], ["both", "Claude+Grok"]];
 const WHO: Record<Runner, string> = { claude: "Claude", grok: "Grok", local_pc: "Lokal PC" };
 
 // Text from Claude, Grok and files is only ever set as text, never as markup
@@ -23,6 +22,23 @@ export const claudeLine = (s: KontoretState): string => {
   if (c.cooldown) return `Claude pause${c.resetsAt ? ` til ${new Date(c.resetsAt).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" })}` : ""}${q}`;
   return `${c.runningTaskIds.length ? "Claude arbejder" : "Claude klar"}${q}`;
 };
+
+/** Is the helper connected, and if not, what is missing? */
+function link(s: KontoretState, r: Runner): [text: string, colour: "g-green" | "g-yellow" | "g-red"] {
+  if (r === "local_pc") return [s.localPc.openTasks ? "I gang" : "Klar", "g-green"];
+  if (r === "grok") return s.grok.connected ? [s.grok.activeTasks ? "Arbejder" : s.grok.webhookConfigured ? "Webhook sat op" : "Via Drive", "g-green"] : ["Mangler webhook", "g-red"];
+  const c = s.claude;
+  if (!c.installed) return ["Ikke installeret", "g-red"];
+  if (c.loggedIn === false) return ["Logget ud", "g-red"];
+  if (c.loggedIn === null) return ["Tjekker", "g-yellow"];
+  if (c.cooldown) return [c.resetsAt ? `Pause til ${new Date(c.resetsAt).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" })}` : "Pause", "g-yellow"];
+  return [c.runningTaskIds.length ? "Arbejder" : "Klar", "g-green"];
+}
+function progressBar(p: Progress): HTMLElement {
+  const bar = el("div", "steps", ...STEPS.map((name, i) => { const s = el("i", p.done.includes(i + 1) ? "done" : i + 1 === p.step ? "now" : ""); s.title = `${i + 1}. ${name}`; return s; }));
+  bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-valuenow", String(p.pct)); bar.setAttribute("aria-label", "Spillets fremdrift");
+  return el("div", "progress", el("div", "between", el("span", "", `Trin ${p.step} af 9 · ${p.name}`), el("b", "", `${p.pct} %`)), bar, (p.waits || p.note) && el("p", "sub", p.waits ? "Venter på dit ja" : p.note));
+}
 
 export interface HudHandlers { onDesk: (deskId: string) => void; onFloor: (floor: 0 | 1) => void; onAudit: () => Promise<Finding[]>; onClose: () => void }
 
@@ -81,7 +97,9 @@ export class Hud {
     const input = el("textarea"); input.placeholder = "Hvad skal der ske?"; input.rows = 2; input.maxLength = 4000; input.value = this.draft.get(id) ?? "";
     const grok = this.state!.usage.grokCapacity, cool = this.state!.claude.cooldown, home = d.defaultRunner ?? "claude";
     const why = el("p", "sub why");
-    const pills = el("div", "pills", ...PILLS.map(([p, t]) => { const b = btn(t, () => { this.pill = p; this.chosen = true; void this.drawDesk(); }); b.dataset.p = p; if (p !== "both") b.prepend(dot(d.runners[p].lamp)); return b; }));
+    const pick = (p: Pill) => () => { this.pill = p; this.chosen = true; void this.drawDesk(); };
+    const pills = el("div", "engines", ...(["local_pc", "claude", "grok"] as const).map((p) => { const [t, c] = link(this.state!, p), b = btn("", pick(p)); b.append(el("b", "", el("i", `dot ${c}`), WHO[p]), el("small", "", t)); b.dataset.p = p; return b; }));
+    const both = btn("Claude+Grok sammen", pick("both"), "both"); both.dataset.p = "both"; pills.append(both);
     // The free or cheapest helper is chosen while you write, until you choose yourself
     const suggest = () => {
       const r = route(input.value, home, grok); if (!this.chosen) this.pill = r.runner;
@@ -101,21 +119,32 @@ export class Hud {
     input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } };
     suggest();
     const red = this.asking === id ? el("div", "note", "Grok er på rød.", row(btn("Sæt i kø", () => send({ hold: true }), "main"), btn("Send til Claude", () => send({ as: "claude" })), btn("Kør alligevel", () => send({ sure: true }), "quiet"))) : null;
-    const jobs = this.pill === "local_pc" && more.jobs.length ? row(...more.jobs.map((j) => btn(j.label, () => send({ job: j.id })))) : null;
+    // Ready-made starts. Those for Claude and Grok fill in the text, so nothing is sent before you press Send.
+    const write = (p: Pill, t: string) => () => { this.draft.set(id, t); this.pill = p; this.chosen = true; void this.drawDesk(true); }, p = d.progress;
+    const quick = el("div", "quick", more.game && btn("Spil", () => api.play(id)),
+      p && btn("Næste trin", write("claude", `Fortsæt ${d.project} med trin ${p.step}: ${p.name}. Læs START_HER.md og MASTER_PIPELINE.md først. Stop ved porten, og sig, hvad jeg skal se.`)),
+      btn("Ny grafik", write("grok", `Lav nye billeder${d.active ? ` til ${d.project} i spillets stil` : ""}: `)),
+      ...more.jobs.map((j) => btn(j.label, () => send({ job: j.id }))), btn("Åbn filer", () => api.openFolder(id)));
     const rush = el("input"); rush.type = "checkbox"; rush.checked = this.urgent; rush.onchange = () => { this.urgent = rush.checked; };
     const hurry = this.pill === "claude" && cool ? el("label", "check", rush, "Haster") : null;
     const live = more.tasks.filter((t) => !["done", "cancelled", "failed"].includes(t.status) || t.unseen), last = live.length ? null : more.tasks.find((t) => t.reply);
-    const setup = (this.pill === "claude" || this.pill === "both") && this.setup();
+    const setup = [this.pill === "claude" || this.pill === "both" ? this.setup() : null, this.pill === "grok" || this.pill === "both" ? this.grokSetup() : null].filter((x): x is HTMLElement => x !== null);
     this.fill(this.head(d.title, el("span", `badge ${d.lamp}`, dot(d.lamp), d.badge)),
+      ...(p ? [progressBar(p)] : d.active ? [el("p", "sub", "Spilmappen er ikke på pc'en endnu.")] : []),
       ...live.map((t) => this.task(t, more, api)), ...(last ? [this.task(last, more, api)] : []),
-      pills, ...(setup ? [setup] : []), input, why, error, ...(red ? [red] : []), ...(jobs ? [jobs] : []), ...(hurry ? [hurry] : []),
-      row(sendB, btn("Åbn filer", () => api.openFolder(id)), more.grokFiles.length > 0 && btn("Til Claude", () => api.handoff(id))));
-    if (focus) this.panel.querySelector("textarea")?.focus();
+      pills, ...setup, quick, input, why, error, ...(red ? [red] : []), ...(hurry ? [hurry] : []),
+      row(sendB, more.grokFiles.length > 0 && btn("Til Claude", () => api.handoff(id))));
+    if (focus) { const t = this.panel.querySelector("textarea"); t?.focus(); t?.setSelectionRange(t.value.length, t.value.length); }
   }
 
   private setup(): HTMLElement | null {
     const c = this.state?.claude, api = window.kontoret; if (!c || !api || (c.installed && c.loggedIn !== false)) return null;
     return el("div", "note", c.installed ? "Claude er logget ud." : "Claude Code er ikke installeret.", row(btn(c.installed ? "Log ind" : "Hent Claude", () => api.claudeSetup(), "main"), btn("Tjek igen", () => api.claudeRecheck())));
+  }
+
+  private grokSetup(): HTMLElement | null {
+    const api = window.kontoret; if (!api || !this.state || this.state.grok.connected) return null;
+    return el("div", "note", "Grok er ikke koblet til. Opgaver bliver lagt i en mappe, til du har udfyldt grokWebhookUrl i kontoret.config.json.", row(btn("Åbn indstillinger", () => api.openConfig(), "main"), btn("Tjek igen", () => api.reloadConfig())));
   }
 
   private task(t: Task, more: DeskDetail, api: KontoretNative): HTMLElement {
@@ -148,7 +177,7 @@ export class Hud {
     const s = this.state, api = window.kontoret; if (!s || !api) return this.fill(this.head("Overblik"), el("p", "sub", "Åbn Kontoret som app for at se status."));
     const rank: Record<Lamp, number> = { soft_white: 0, amber_pulse: 1, warm: 2, off: 3 }, setup = this.setup();
     const desks = Object.values(s.desks).filter((d) => d.kind === "project").sort((a, b) => rank[a.lamp] - rank[b.lamp]);
-    const item = (d: DeskView) => { const b = el("button", "desk", dot(d.lamp), el("b", "", d.title), el("span", "", d.lamp === "off" ? "Ledig" : d.summary || d.badge)); b.onclick = () => { this.close(); this.h.onDesk(d.id); }; return b; };
+    const item = (d: DeskView) => { const b = el("button", "desk", dot(d.lamp), el("b", "", d.title), el("span", "", d.lamp !== "off" ? d.summary || d.badge : d.progress ? `Trin ${d.progress.step} · ${d.progress.pct} %` : "Ledig")); b.onclick = () => { this.close(); this.h.onDesk(d.id); }; return b; };
     const g = s.usage.grokCapacity, NEXT: Record<Capacity, Capacity> = { green: "yellow", yellow: "red", red: "green" }, NAME = { green: "Grøn", yellow: "Gul", red: "Rød" };
     const light = btn(`Grok: ${NAME[g]}`, () => api.setGrok(NEXT[g]), "chip"); light.prepend(el("i", `dot g-${g}`)); light.title = "Klik for at skifte";
     const chip = (t: string, l: Lamp) => el("span", "chip", dot(l), t);

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { MaterialLibrary } from "../engine/materials";
 import { box, cyl, mesh, roundedBox } from "../engine/geometry";
 
@@ -53,32 +54,37 @@ function keyTexture(): THREE.CanvasTexture {
   return keyTex;
 }
 
-/** Task chair until desk_chair.glb arrives. Origin on the floor, back towards +z. */
+const hide = new THREE.MeshStandardMaterial({ color: 0x1a1613, roughness: 0.52, metalness: 0, envMapIntensity: 0.5 });
+const alu = new THREE.MeshStandardMaterial({ color: 0x24262a, roughness: 0.32, metalness: 0.85, envMapIntensity: 0.8 });
+
+/** Studio chair: one ribbed leather sling between two dark rails. Origin on the floor, back towards +z. */
 export function createChair(mats: MaterialLibrary): THREE.Group {
-  const c = new THREE.Group();
+  const c = new THREE.Group(), W = 0.47;
   const add = (m: THREE.Object3D, x: number, y: number, z: number) => { m.position.set(x, y, z); c.add(m); return m; };
-  const pad = (w: number, h: number, d: number, bend: number): THREE.Mesh => { // a cushion with rounded edges and a curved surface
-    const g = new THREE.BoxGeometry(w, h, d, 14, 14, 4), p = g.attributes.position, r = 0.06;
-    for (let i = 0; i < p.count; i++) {
-      const v = new THREE.Vector3().fromBufferAttribute(p, i), hx = w / 2 - r, hy = h / 2 - r, core = new THREE.Vector3(THREE.MathUtils.clamp(v.x, -hx, hx), THREE.MathUtils.clamp(v.y, -hy, hy), 0), e = v.clone().sub(core); e.z = 0;
-      if (e.length() > r) v.set(core.x + (e.x / e.length()) * r, core.y + (e.y / e.length()) * r, v.z);
-      v.z += bend * (v.x / (w / 2)) ** 2;
-      p.setXYZ(i, v.x, v.y, v.z);
-    }
-    g.computeVertexNormals();
-    return mesh(g, mats.charcoal);
-  };
-  const seat = pad(0.48, 0.47, 0.07, -0.025); seat.rotation.x = -Math.PI / 2; add(seat, 0, 0.47, 0);
-  const back = pad(0.45, 0.56, 0.05, -0.06); back.rotation.x = 0.14; add(back, 0, 0.86, 0.25);
-  const spine = box(0.06, 0.42, 0.025, mats.obsidian); spine.rotation.x = 0.14; add(spine, 0, 0.66, 0.265);
-  add(box(0.06, 0.025, 0.2, mats.obsidian), 0, 0.42, 0.17);
-  add(cyl(0.028, 0.028, 0.24, mats.steel, 16), 0, 0.31, 0);
-  add(cyl(0.05, 0.06, 0.05, mats.obsidian, 20), 0, 0.17, 0);
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2 + 0.3, leg = box(0.045, 0.03, 0.29, mats.obsidian);
-    leg.rotation.set(0.12, a, 0, "YXZ"); add(leg, Math.sin(a) * 0.15, 0.115, Math.cos(a) * 0.15);
-    const w = cyl(0.03, 0.03, 0.045, mats.rubber, 14); w.rotation.set(0, a, Math.PI / 2, "YXZ"); add(w, Math.sin(a) * 0.29, 0.03, Math.cos(a) * 0.29);
+  const side = new THREE.CatmullRomCurve3([[-0.275, 0.425], [-0.24, 0.462], [-0.05, 0.452], [0.13, 0.445], [0.215, 0.5], [0.255, 0.64], [0.29, 0.82], [0.335, 1.02]].map(([z, y]) => new THREE.Vector3(z, y, 0)));
+  const n = 220, ribs = 15, up: THREE.Vector2[] = [], down: THREE.Vector2[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, p = side.getPointAt(t), d = side.getTangentAt(t), k = 0.012 + 0.016 * Math.abs(Math.sin(Math.PI * ribs * t)) ** 0.55;
+    up.push(new THREE.Vector2(p.x - d.y * k, p.y + d.x * k)); down.push(new THREE.Vector2(p.x + d.y * 0.011, p.y - d.x * 0.011));
   }
-  for (const s of [-1, 1]) { add(roundedBox(0.06, 0.025, 0.25, 0.01, mats.obsidian), s * 0.28, 0.68, 0.03); add(box(0.025, 0.22, 0.04, mats.obsidian), s * 0.28, 0.57, 0.06); }
+  const sling = new THREE.ExtrudeGeometry(new THREE.Shape([...up, ...down.reverse()]), { depth: W - 0.02, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.005, bevelSegments: 2, steps: 1 });
+  sling.rotateY(-Math.PI / 2); sling.translate(W / 2 - 0.01, 0, 0);
+  add(mesh(toCreasedNormals(sling, 0.7), hide), 0, 0, 0);
+  const tube = (pts: THREE.Vector3[], r: number, m: THREE.Material) => add(mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, r, 10), m), 0, 0, 0);
+  for (const s of [-1, 1]) {
+    const x = s * (W / 2 + 0.012);
+    tube(side.getSpacedPoints(24).map((p) => new THREE.Vector3(x, p.y, p.x)), 0.012, alu);
+    tube([[0, 0.45, -0.13], [0.035, 0.55, -0.145], [0.04, 0.645, -0.11], [0.04, 0.665, 0.02], [0.035, 0.665, 0.16], [0, 0.67, 0.262]].map(([o, y, z]) => new THREE.Vector3(x + s * o, y, z)), 0.01, alu);
+    add(roundedBox(0.04, 0.02, 0.22, 0.008, hide), x + s * 0.04, 0.68, 0.0);
+  }
+  for (const z of [-0.12, 0.1]) add(box(W, 0.02, 0.035, alu), 0, 0.425, z);
+  add(box(0.09, 0.03, 0.28, alu), 0, 0.405, -0.01);
+  add(cyl(0.024, 0.024, 0.2, alu, 20), 0, 0.31, 0); add(cyl(0.036, 0.04, 0.13, mats.obsidian, 20), 0, 0.17, 0);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.3, leg = mesh(new THREE.CylinderGeometry(0.013, 0.024, 0.29, 12), alu); leg.rotation.set(Math.PI / 2 + 0.13, a, 0, "YXZ");
+    add(leg, Math.sin(a) * 0.155, 0.1, Math.cos(a) * 0.155);
+    const w = cyl(0.028, 0.028, 0.04, mats.rubber, 16); w.rotation.set(0, a, Math.PI / 2, "YXZ"); add(w, Math.sin(a) * 0.295, 0.028, Math.cos(a) * 0.295);
+    add(cyl(0.008, 0.008, 0.05, alu, 8), Math.sin(a) * 0.295, 0.065, Math.cos(a) * 0.295);
+  }
   return c;
 }

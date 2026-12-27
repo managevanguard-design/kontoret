@@ -62,6 +62,17 @@ export interface RunnerView {
   summary: string;
 }
 
+/** The nine steps of MASTER_PIPELINE.md */
+export const STEPS = ["Idé", "Prototype", "Grafisk retning", "Spilbar kerne", "Grafik og bevægelse", "Lyd", "Endelig matematik", "Fuld kontrol", "Indsendelse"] as const;
+export interface Progress {
+  /** The step being worked on, 1-9 */
+  step: number; name: string;
+  /** Steps whose gate is passed */
+  done: number[]; pct: number;
+  /** The step is built and waits for the owner */
+  waits: boolean; note: string; paused: boolean;
+}
+
 export interface DeskView {
   id: string;
   floor: number;
@@ -75,6 +86,9 @@ export interface DeskView {
   state: "working" | "waiting" | "paused";
   lamp: Lamp;
   badge: string;
+  /** The desk has a game that is being made. Its lamp is on also when nobody works. */
+  active: boolean;
+  progress: Progress | null;
   summary: string;
   runners: Record<Runner, RunnerView>;
   activeTaskIds: string[];
@@ -103,7 +117,7 @@ export interface KontoretState {
     installed: boolean; loggedIn: boolean | null; cooldown: boolean; cooldownSince: string | null;
     resetsAt: string | null; runningTaskIds: string[]; queued: number;
   };
-  grok: { transport: "webhook" | "drive"; webhookConfigured: boolean; activeTasks: number };
+  grok: { transport: "webhook" | "drive"; webhookConfigured: boolean; connected: boolean; activeTasks: number };
   localPc: { openTasks: number };
   usage: UsageState;
   floors: { floor: number; id: string; label: string }[];
@@ -113,7 +127,7 @@ export interface KontoretState {
 }
 
 /** What a desk card shows on top of the state file */
-export interface DeskDetail { tasks: Task[]; asks: Record<string, Ask>; grokFiles: string[]; jobs: LocalJob[] }
+export interface DeskDetail { tasks: Task[]; asks: Record<string, Ask>; grokFiles: string[]; jobs: LocalJob[]; /** There is a finished page to play */ game: boolean }
 
 const RANK: Record<Lamp, number> = { soft_white: 3, amber_pulse: 2, warm: 1, off: 0 };
 export const topLamp = (l: Lamp[]): Lamp => l.reduce<Lamp>((a, b) => (RANK[b] > RANK[a] ? b : a), "off");
