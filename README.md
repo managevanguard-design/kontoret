@@ -1,5 +1,7 @@
 # Kontoret 3D
 
+**Read [`ASSETS_AND_SCOPE.md`](./ASSETS_AND_SCOPE.md) first.** It is the live source of truth for assets, the Floor 0/1 scope lock, permanent night mode, and the Claude/Grok role split. Canonical copy: [GitHub Issue #2](https://github.com/managevanguard-design/kontoret/issues/2).
+
 Lokal Electron + Vite + TypeScript + Three.js app for **Drop 1**: Etage 0 (Garage & Lobby) og Etage 1 (Night Ferry Games).
 
 ## Kør lokalt (3 trin)
