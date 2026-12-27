@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
 import { box, mesh, tiledBox } from "../engine/geometry";
-import { loadSlot, loadTexture, resolveSlot } from "../engine/assets";
+import { furnish, loadSlot, loadTexture, resolveSlot } from "../engine/assets";
 import { DESK_H, createChair, createWorkstation } from "../props/desk";
 import { createArchitectLamp } from "../props/lamp";
 import { createArcade } from "../props/arcade";
@@ -59,6 +59,8 @@ export async function buildFloor1(mats: MaterialLibrary): Promise<FloorBuild> {
     desk.userData = { interactive: "desk", deskId: p.deskId }; put(desk, p.x, 0, p.z, p.ry);
     const chair = await resolveSlot("desk_chair", () => createChair(mats)); chair.position.set(-0.12, 0, 0.85); chair.rotation.y = 0.25 * Math.sin(p.x * 3); desk.add(chair);
     const lamp = await resolveSlot("desk_lamp", () => createArchitectLamp(mats)); lamp.position.set(-0.8, DESK_H, 0.02); lamp.rotation.y = -0.35; desk.add(lamp);
+    const extra = await loadSlot((["desk_plant", "books", "pipe_lamp"] as const)[LAYOUT.indexOf(p) % 3]); // something small at the right end
+    if (extra) { extra.position.set(0.79, DESK_H, -0.12); extra.rotation.y = p.x; if (LAYOUT.indexOf(p) % 3 === 1) extra.rotation.y = Math.PI / 2; desk.add(extra); }
     const spot = new THREE.SpotLight(WARM, 0, 4.5, 1.12, 0.75, 2); spot.position.set(-0.6, DESK_H + 0.78, 0.12); spot.target.position.set(-0.25, 0, 0.3); spot.castShadow = true; spot.shadow.mapSize.set(512, 512); spot.shadow.bias = -0.0006; spot.shadow.normalBias = 0.02; spot.shadow.radius = 4; desk.add(spot, spot.target);
     const glow = new THREE.PointLight(WARM, 0, 6.5, 2); glow.position.set(-0.3, DESK_H + 1.15, 0.45); desk.add(glow);
     const file = __SCREENS__.find((f) => f.toLowerCase().startsWith(`screen_${p.deskId.replace("nf_", "")}`));
@@ -66,7 +68,10 @@ export async function buildFloor1(mats: MaterialLibrary): Promise<FloorBuild> {
     desks.push({ deskId: p.deskId, desk, bulb: (lamp.getObjectByName("lamp_bulb_emissive") as THREE.Mesh) ?? null, spot, glow, screens });
     interactives.push(desk); colliders.push([p.x - 1.02, p.x + 1.02, p.z - 0.55, p.z + 0.55]);
   }
-  for (const [x, z, ry] of [[-6.5, 5.0, 0], [6.1, 4.9, 2], [-6.6, -5.0, 1]]) { const o = await loadSlot("plant"); if (o) { put(o, x, 0, z, ry); colliders.push([x - 0.3, x + 0.3, z - 0.3, z + 0.3]); } }
+  await furnish(group, [
+    ["floor_plant", -6.6, 0, -5.1, 0.4, 0.32], ["floor_plant", 6.1, 0, 4.9, 2, 0.32], ["floor_plant", -6.6, 0, 5.1, 3.4, 0.32],
+    ["arm_chair", 5.4, 0, 3.9, -2.5, 0.45], ["side_table", 6.1, 0, 3.1, -Math.PI / 2, 0.3], ["books", 6.1, 0.551, 3.1, -Math.PI / 2, 0], ["ottoman", -5.6, 0, 4.4, 0.5, 0.4],
+  ], colliders);
 
   return {
     group, spawn: new THREE.Vector3(-0.6, 1.65, 4.3), lookAt: new THREE.Vector3(0.6, 1.2, -1.6), shot: { from: new THREE.Vector3(0.6, 1.8, 5.0), to: new THREE.Vector3(-0.55, 1.5, -1.0) },
@@ -93,7 +98,7 @@ async function windows(group: THREE.Group, W: number, D: number, H: number): Pro
   for (const [y, h] of [[0.09, 0.18], [1.0, 0.06], [2.55, 0.06]]) { const m = box(0.12, h, D, steel); m.position.set(X, y, 0); group.add(m); }
   for (let i = 0; i < n; i++) { const a = mesh(new THREE.TorusGeometry(step / 2 - 0.04, 0.04, 10, 40, Math.PI), steel); a.scale.y = 1.35; a.rotation.y = Math.PI / 2; a.position.set(X, 2.55, -D / 2 + (i + 0.5) * step); group.add(a); }
   const glass = mesh(new THREE.PlaneGeometry(D, H), new THREE.MeshStandardMaterial({ color: 0x0a1220, roughness: 0.05, metalness: 0.3, transparent: true, opacity: 0.16 }), { cast: false, receive: false }); glass.position.set(X + 0.02, H / 2, 0); glass.rotation.y = -Math.PI / 2; group.add(glass);
-  const moon = new THREE.DirectionalLight(0x5b7bb5, 0.12); moon.position.set(12, 9, 2); moon.target.position.set(0, 0, -1); group.add(moon, moon.target); // cold light from the harbour
+  const moon = new THREE.DirectionalLight(0x6f8fc4, 0.2); moon.position.set(12, 9, 2); moon.target.position.set(0, 0, -1); group.add(moon, moon.target); // cold light from the harbour
 }
 
 const TINT: Record<Lamp, number> = { off: WARM, warm: WARM, amber_pulse: 0xf59e0b, soft_white: 0xffe0b2 };

@@ -47,9 +47,8 @@ Spilmapper findes selv i `Downloads/pf-studio/pf-studio/produktion`. Ellers sæt
 
 ## Møbler fra Grok
 
-Læg `.glb` i `public/assets/models/`, i meter og med gulvet i Y = 0. Pladserne er klar:
-`sofa`, `armchair`, `coffee_table`, `plant`, `desk`, `desk_chair`, `desk_lamp`, `lantern`, `jukebox`, `arcade`.
-En skærm til et bord hedder `public/assets/screens/screen_<spil>.png`. En `desk.glb` skal have fladerne `screen_main` og `screen_side`.
+Læg de 13 filer fra Issue #2 i `public/assets/models/` med deres egne navne. Hver fil har allerede sin plads i rummene og dukker op ved næste start.
+En skærm til et bord hedder `public/assets/screens/screen_<spil>.png`.
 
 ## Afvigelser fra specifikation v1.1
 

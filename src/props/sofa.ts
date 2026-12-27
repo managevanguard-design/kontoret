@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
-import { cyl, mesh } from "../engine/geometry";
+import { cyl, mesh, roundedBox } from "../engine/geometry";
 
 const ring = (pts: number[][], mat: THREE.Material) => mesh(new THREE.LatheGeometry(new THREE.SplineCurve(pts.map(([x, y]) => new THREE.Vector2(x, y))).getPoints(60), 96), mat);
 
@@ -18,5 +18,13 @@ export function createRoundSofa(mats: MaterialLibrary): THREE.Group {
     g.add(mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([at(1.2, 0.27), at(1.236, 0.345), at(1.19, 0.432), at(1.05, 0.464), at(0.67, 0.462)]), 24, 0.0045, 6), seam, { cast: false }));
     g.add(mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([at(0.662, 0.46), at(0.636, 0.56), at(0.601, 0.7), at(0.55, 0.772), at(0.48, 0.777)]), 20, 0.0045, 6), seam, { cast: false }));
   }
+  return g;
+}
+
+/** Low dark-wood table, about the size of the one in Grok's pack */
+export function createCoffeeTable(mats: MaterialLibrary): THREE.Group {
+  const g = new THREE.Group(), top = cyl(0.45, 0.45, 0.04, mats.walnut, 64), foot = cyl(0.2, 0.26, 0.31, mats.obsidian, 48);
+  top.position.y = 0.34; foot.position.y = 0.16; g.add(top, foot);
+  const book = roundedBox(0.24, 0.03, 0.17, 0.003, mats.charcoal); book.position.set(0.08, 0.376, 0.05); book.rotation.y = 0.4; g.add(book);
   return g;
 }

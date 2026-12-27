@@ -1,9 +1,9 @@
 import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
 import { box, mesh, roundedBox, tiledBox } from "../engine/geometry";
-import { loadSlot, loadTexture, resolveSlot } from "../engine/assets";
+import { furnish, loadSlot, loadTexture, resolveSlot } from "../engine/assets";
 import { createJukebox } from "../props/jukebox";
-import { createRoundSofa } from "../props/sofa";
+import { createCoffeeTable, createRoundSofa } from "../props/sofa";
 import { createWashiLantern } from "../props/lantern";
 import { createElevator } from "../props/elevator";
 import { createGuardianTrio } from "../props/angels";
@@ -38,6 +38,8 @@ export async function buildFloor0(mats: MaterialLibrary): Promise<FloorBuild> {
   const cove = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffc98a, emissiveIntensity: 1.7 });
   const strip = (w: number, d: number, x: number, z: number) => { const s = put(box(w, 0.018, d, cove), x, 0.012, z); s.castShadow = false; };
   strip(0.03, 4.3, -W / 2 + 0.16, -3.2); strip(0.03, 4.0, -1.9, -3.4); strip(5.4, 0.03, -5.1, -0.42);
+  strip(6.2, 0.03, 2.05, B + 0.2); strip(0.03, 8.0, W / 2 - 0.2, -1.2);
+  const top = put(box(8.6, 0.02, 0.03, cove), 3.6, H - 0.09, B + 0.2); top.castShadow = false;
 
   // Walnut lounge walls in tall panels with shadow gaps
   const panel = (w: number, x: number, z: number, ry: number) => put(box(w - 0.018, H, 0.06, mats.walnut), x, H / 2, z, ry);
@@ -59,10 +61,13 @@ export async function buildFloor0(mats: MaterialLibrary): Promise<FloorBuild> {
   put(await resolveSlot("sofa", () => createRoundSofa(mats)), S.x, 0, S.z);
   put(await resolveSlot("lantern", () => createWashiLantern(mats, H - 2.42 - 0.35)), S.x, 2.42, S.z);
   const colliders: FloorBuild["colliders"] = [[S.x - 1.2, S.x + 1.2, S.z - 1.2, S.z + 1.2], [-2.4, -1.5, -5.5, -0.35], [-0.2, 0.9, B, B + 0.95]];
-  for (const [slot, x, z, ry, r] of [["armchair", 5.6, 0.9, -2.2, 0.45], ["coffee_table", 4.55, 0.35, 0, 0.35], ["plant", 7.3, -4.6, 0, 0.35], ["plant", -1.0, -4.8, 1.2, 0.3]] as const) {
-    const o = await loadSlot(slot); if (!o) continue;
-    put(o, x, 0, z, ry); colliders.push([x - r, x + r, z - r, z + r]);
-  }
+  const table = await loadSlot("coffee_table"); // a drawn one until the pack is in
+  if (!table) { put(createCoffeeTable(mats), 5.0, 0, 0.35); colliders.push([4.55, 5.45, -0.1, 0.8]); }
+  await furnish(group, [
+    ["coffee_table", 5.0, 0, 0.45, 0, 0.6], ["lounge_chair", 6.6, 0, -0.5, -1.35, 0.5], ["ottoman", 5.2, 0, -1.5, 0.3, 0.4], ["side_table", 7.35, 0, -1.7, -Math.PI / 2, 0.3],
+    ["books", 7.35, 0.551, -1.7, -Math.PI / 2, 0], ["floor_plant", 7.3, 0, -4.5, 0.6, 0.32], ["floor_plant", -1.05, 0, -4.6, 2.1, 0.32],
+    ["chesterfield", 1.6, 0, 4.65, Math.PI, 0.9], ["side_table", 3.0, 0, 4.85, Math.PI, 0.3], ["boombox", 3.0, 0.551, 4.85, Math.PI, 0], ["globe_lamp", 3.0, H - 0.952, 4.5, 0, 0], ["floor_plant", 0.1, 0, 4.85, 4, 0.32],
+  ], colliders);
 
   // Command desk: a walnut console with one screen
   const desk = new THREE.Group(); desk.userData = { interactive: "desk", deskId: "f0_master" };
