@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -15,12 +15,15 @@ const WIN = process.platform === "win32";
 const HOST = "127.0.0.1", PORT = Number(process.env.NF_PANEL) || 8770;
 const children = new Set<ChildProcess>();
 
-export function killTree(p: ChildProcess): void {
+/** Ends a program and everything it started. On quit it must be done before this process ends, or the children live on unseen. */
+export function killTree(p: ChildProcess, now = false): void {
   if (p.exitCode !== null || !p.pid) return;
-  if (WIN) spawn("taskkill", ["/pid", String(p.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-  else p.kill();
+  if (!WIN) { p.kill(); return; }
+  const a = ["/pid", String(p.pid), "/T", "/F"];
+  if (now) spawnSync("taskkill", a, { windowsHide: true, stdio: "ignore", timeout: 5000 });
+  else spawn("taskkill", a, { windowsHide: true, stdio: "ignore" }).on("error", () => undefined);
 }
-export const stopJobs = (): void => children.forEach(killTree);
+export const stopJobs = (): void => children.forEach((p) => killTree(p, true));
 
 function workshopFor(cwd: string): Workshop | null {
   for (let dir = path.dirname(cwd), i = 0; i < 3; i++, dir = path.dirname(dir)) {
@@ -56,9 +59,15 @@ export function runJob(cwd: string, id: string, h: JobHandlers): RunningJob {
 }
 
 /* ---------- the workshop: a small server on this computer ---------- */
+/** The workshop writes its key in one of these places, depending on where Python came from */
+function workshopKey(): string {
+  const home = os.homedir(), files = [process.env.NF_HJEM, path.join(process.env.LOCALAPPDATA || path.join(home, ".local", "share"), "NightFerry"), path.join(home, ".nightferry")]
+    .flatMap((d) => (d ? [path.join(d, "noegle.txt")] : [])).filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return files[0] ? fs.readFileSync(files[0], "utf8").trim() : "";
+}
 function ask(method: "GET" | "POST", url: string, body?: unknown): Promise<any> {
   return new Promise((ok, no) => {
-    const key = method === "POST" ? fs.readFileSync(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share"), "NightFerry", "noegle.txt"), "utf8").trim() : "";
+    const key = method === "POST" ? workshopKey() : "";
     const req = http.request({ host: HOST, port: PORT, path: url, method, timeout: 60_000, headers: method === "POST" ? { "X-Noegle": key, "Content-Type": "application/json" } : {} }, (res) => {
       let d = ""; res.setEncoding("utf8").on("data", (x) => { d += x; }).on("end", () => { try { ok(JSON.parse(d)); } catch { no(new Error("Værkstedet svarede ikke rigtigt")); } });
     });

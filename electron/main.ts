@@ -38,7 +38,7 @@ function readConfig(root: string): AppConfig {
 
 // The packaged window is served from its own address: models cannot be fetched from file://
 protocol.registerSchemesAsPrivileged([{ scheme: "kontoret", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
-if (!app.requestSingleInstanceLock()) app.quit();
+if (!app.requestSingleInstanceLock()) app.exit(0);
 
 let control: Control | null = null;
 
@@ -115,6 +115,7 @@ void app.whenReady().then(async () => {
     try {
       fs.watch(dir, { recursive: true }, (_ev, name) => {
         if (!name || /\.tmp$/.test(name)) return;
+        if (source === "inbox" && !/[\\/]inbox[\\/]/.test(name)) return; // the projects lie here too
         const file = path.join(dir, name);
         clearTimeout(later.get(file));
         later.set(file, setTimeout(() => { later.delete(file); if (fs.existsSync(file)) c.onFile(source, file); }, 250)); // let the writer finish

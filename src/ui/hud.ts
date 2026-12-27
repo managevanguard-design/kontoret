@@ -1,6 +1,6 @@
 import type { JukeboxPlayer } from "../audio/jukebox";
 import { FLOORS, deskById, type Runner } from "../shared/registry";
-import { heavyForGrok, route } from "../shared/router";
+import { heavyForGrok, jobFor, route } from "../shared/router";
 import type { Ask, Capacity, DeskDetail, DeskView, Finding, KontoretState, Lamp, Task } from "../shared/types";
 import type { KontoretNative } from "../vite-env";
 
@@ -30,13 +30,16 @@ export class Hud {
   private hint: HTMLElement; private where: HTMLElement; private lock: HTMLElement; private panel: HTMLElement;
   private kind: "desk" | "overview" | "juke" | "lift" | null = null;
   private deskId = ""; private pill: Pill = "claude"; private chosen = false; private urgent = false; private asking: string | null = null; private tab: "desks" | "queue" = "desks"; private draft = new Map<string, string>(); private opened = new Set<string>();
-  private state: KontoretState | null = null; private findings: Finding[] | null = null; private drawn = 0;
+  private state: KontoretState | null = null; private findings: Finding[] | null = null; private drawn = 0; private down = false; private floor = 0;
 
   constructor(readonly root: HTMLElement, private h: HudHandlers, private jukebox: JukeboxPlayer) {
     const api = window.kontoret;
     this.where = el("div", "where"); this.hint = el("div", "hint hidden"); this.panel = el("section", "panel hidden"); this.panel.setAttribute("role", "dialog");
     this.lock = el("div", "start", el("h1", "", "Kontoret"), row(btn("Gå ind", () => { this.lock.classList.add("hidden"); void this.jukebox.play().catch(() => undefined); this.h.onClose(); }, "main"), btn("Vælg musik", () => this.pickMusic())), el("p", "keys", "WASD gå · E brug · N næste · M overblik"));
     root.append(this.where, el("div", "crosshair"), this.hint, this.panel, this.lock);
+    // A redraw between press and release would swallow the click
+    this.panel.addEventListener("pointerdown", () => { this.down = true; });
+    for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, () => { if (!this.down) return; this.down = false; setTimeout(() => { if (this.state) this.update(this.state, this.floor); }, 0); });
     if (!api) this.where.title = "Kør appen for at give opgaver";
   }
 
@@ -49,7 +52,8 @@ export class Hud {
   private waiting(): number { return Object.values(this.state?.desks ?? {}).filter((d) => d.state === "waiting").length; }
 
   update(s: KontoretState, floor: number): void {
-    this.state = s; this.setFloor(floor);
+    this.state = s; this.floor = floor; this.setFloor(floor);
+    if (this.down) return;
     if (this.kind === "desk") void this.drawDesk(); else if (this.kind === "overview") this.drawOverview();
   }
 
@@ -83,14 +87,14 @@ export class Hud {
       const r = route(input.value, home, grok); if (!this.chosen) this.pill = r.runner;
       for (const b of pills.children as HTMLCollectionOf<HTMLElement>) { b.classList.toggle("on", b.dataset.p === this.pill); b.setAttribute("aria-pressed", String(b.dataset.p === this.pill)); }
       why.textContent = !this.chosen && r.why ? r.why : (this.pill === "claude" || this.pill === "both") && cool ? "I kø, til Claude er tilbage" : "";
-      sendB.textContent = this.pill === "local_pc" ? "Åbn mappe" : this.pill === "claude" && cool ? "Sæt i kø" : "Send";
+      sendB.textContent = this.pill === "local_pc" ? more.jobs.find((j) => j.id === jobFor(input.value, more.jobs))?.label ?? "Lav selv" : this.pill === "claude" && cool ? "Sæt i kø" : "Send";
     };
     input.setAttribute("aria-label", "Opgave"); input.oninput = () => { this.draft.set(id, input.value); const was = this.pill; suggest(); if (was !== this.pill && (was === "local_pc" || this.pill === "local_pc")) void this.drawDesk(); };
     const error = el("p", "error");
-    const send = async (more: { hold?: boolean; job?: string; sure?: boolean; as?: Pill } = {}) => {
-      const to = more.as ?? this.pill, usesGrok = to === "grok" || to === "both";
-      if (usesGrok && grok === "red" && !more.sure && !more.hold && input.value.trim() && heavyForGrok(input.value)) { this.asking = id; return void this.drawDesk(); }
-      const r = await api.createTask({ deskId: id, prompt: input.value, runners: more.job ? ["local_pc"] : to === "both" ? ["claude", "grok"] : [to], urgent: this.urgent, hold: more.hold, job: more.job });
+    const send = async (how: { hold?: boolean; job?: string; sure?: boolean; as?: Pill } = {}) => {
+      const to = how.as ?? this.pill, job = how.job ?? (to === "local_pc" ? jobFor(input.value, more.jobs) : undefined), usesGrok = to === "grok" || to === "both";
+      if (usesGrok && grok === "red" && !how.sure && !how.hold && input.value.trim() && heavyForGrok(input.value)) { this.asking = id; return void this.drawDesk(); }
+      const r = await api.createTask({ deskId: id, prompt: input.value, runners: job ? ["local_pc"] : to === "both" ? ["claude", "grok"] : [to], urgent: this.urgent, hold: how.hold, job });
       if (r.ok) { this.draft.delete(id); input.value = ""; this.chosen = this.urgent = false; this.asking = null; void this.drawDesk(); } else error.textContent = r.error ?? "Det gik ikke";
     };
     const sendB = btn("Send", () => send(), "main");

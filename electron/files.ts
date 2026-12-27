@@ -16,7 +16,7 @@ export function writeAtomic(file: string, data: string): void {
 }
 export const writeJson = (file: string, data: unknown): void => writeAtomic(file, JSON.stringify(data, null, 2));
 export function readJson<T>(file: string): T | null {
-  try { return JSON.parse(fs.readFileSync(file, "utf8")) as T; } catch { return null; }
+  try { return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as T; } catch { return null; }
 }
 export const inside = (base: string, target: string): boolean => {
   const r = path.relative(path.resolve(base), path.resolve(target));

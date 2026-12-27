@@ -52,7 +52,8 @@
       "shortcutName": "Kontoret"
     },
     "portable": {
-      "artifactName": "Kontoret-${version}-portable.${ext}"
+      "artifactName": "Kontoret-${version}-portable.${ext}",
+      "unpackDirName": true
     }
   },
   "dependencies": {

@@ -73,7 +73,7 @@ export async function buildFloor1(mats: MaterialLibrary): Promise<FloorBuild> {
     if (extra) { extra.position.set(0.79, DESK_H, -0.12); extra.rotation.y = p.x; if (LAYOUT.indexOf(p) % 3 === 1) extra.rotation.y = -Math.PI / 2; desk.add(extra); }
     const spot = new THREE.SpotLight(WARM, 0, 4.5, 1.12, 0.75, 2); spot.position.set(bx, by, bz); spot.target.position.set(-0.25, 0, 0.3); spot.castShadow = true; spot.shadow.mapSize.set(512, 512); spot.shadow.bias = -0.0006; spot.shadow.normalBias = 0.02; spot.shadow.radius = 4; desk.add(spot, spot.target);
     const glow = new THREE.PointLight(WARM, 0, 6.5, 2); glow.position.set(-0.3, DESK_H + 1.15, 0.45); desk.add(glow);
-    const haze = packLamp ? lightCone(0.06, 0.5, 0.72, 0.12) : lightCone(0.05, 0.42, 0.5, 0.12); haze.position.set(packLamp ? bx : -0.7, DESK_H + (packLamp ? 0.73 : 0.42), 0.06); desk.add(haze);
+    const haze = packLamp ? lightCone(0.06, 0.4, 0.72, 0.12) : lightCone(0.05, 0.42, 0.5, 0.12); haze.position.set(packLamp ? bx : -0.7, DESK_H + (packLamp ? 0.73 : 0.42), 0.06); desk.add(haze);
     const mug = await loadSlot("mug"); if (mug && p.deskId !== "nf_paused") { mug.position.set(0.5, DESK_H, 0.26); mug.rotation.y = p.x * 2; desk.add(mug); }
     const file = __SCREENS__.find((f) => f.toLowerCase().startsWith(`screen_${p.deskId.replace("nf_", "")}`));
     const screens = new DeskScreens(desk.getObjectByName("screen_main") as THREE.Mesh, desk.getObjectByName("screen_side") as THREE.Mesh, file ? await loadTexture(`screens/${file}`) : null);
@@ -125,6 +125,6 @@ async function windows(group: THREE.Group, W: number, D: number, H: number): Pro
 const TINT: Record<Lamp, number> = { off: WARM, warm: WARM, amber_pulse: 0xf59e0b, soft_white: 0xffe0b2 };
 export function applyLamp(rig: DeskRig, d: DeskView, t: number, calm: boolean): void {
   const on = d.lamp === "off" ? 0 : d.lamp === "amber_pulse" ? (calm ? 0.7 : 0.62 + 0.3 * Math.sin((t / 2.4) * Math.PI * 2)) : 1;
-  rig.spot.color.setHex(TINT[d.lamp]); rig.glow.color.setHex(TINT[d.lamp]); rig.spot.intensity = 36 * on; rig.glow.intensity = 7.5 * on; rig.haze.material.uniforms.o.value = 0.12 * on; rig.bounce.intensity = d.lamp === "off" ? 0 : rig.bounceOn;
+  rig.spot.color.setHex(TINT[d.lamp]); rig.glow.color.setHex(TINT[d.lamp]); rig.spot.intensity = 36 * on; rig.glow.intensity = 7.5 * on; rig.haze.material.uniforms.o.value = 0.05 * on; rig.bounce.intensity = d.lamp === "off" ? 0 : rig.bounceOn;
   const m = rig.bulb?.material; if (m instanceof THREE.MeshStandardMaterial) { m.emissive.setHex(TINT[d.lamp]); m.emissiveIntensity = 2.6 * on; }
 }

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Ask } from "../src/shared/types";
 import { writeAtomic, writeJson } from "./files";
+import { killTree } from "./localJobs";
 
 /** One conversation turn with the local Claude Code program, on the owner's own login.
  *  The message goes in through stdin, never through a command line, so its characters cannot be read as commands. */
@@ -76,7 +77,7 @@ export function claudeEnv(): NodeJS.ProcessEnv {
 
 export function loggedIn(bin: string): Promise<boolean> {
   return new Promise((ok) => {
-    const p = spawn(bin, ["auth", "status"], { env: claudeEnv(), windowsHide: true, stdio: "ignore" });
+    const p = spawn(bin, ["auth", "status"], { env: claudeEnv(), windowsHide: true, stdio: "ignore", timeout: 15_000 });
     p.on("error", () => ok(false));
     p.on("exit", (c) => ok(c === 0));
   });
@@ -85,6 +86,13 @@ export function loggedIn(bin: string): Promise<boolean> {
 export function parseReset(text: string, now = new Date()): string | null {
   const unix = /limit reached\|(\d{10})/.exec(text);
   if (unix) return new Date(Number(unix[1]) * 1000).toISOString();
+  const day = /resets?\s*(?:at|on)?\s*((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)\s+(\d{1,2})(?:,?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?/i.exec(text);
+  if (day) {
+    const d = new Date(`${day[1].slice(0, 3)} ${day[2]}, ${now.getFullYear()}`), h0 = Number(day[3] ?? 0);
+    d.setHours(day[5] ? (h0 % 12) + (/pm/i.test(day[5]) ? 12 : 0) : h0, Number(day[4] ?? 0));
+    if (d.getTime() < now.getTime() - 86_400_000) d.setFullYear(d.getFullYear() + 1);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
   const m = /resets?\s*(?:at)?\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(text);
   if (!m) return null;
   let h = Number(m[1]);
@@ -173,9 +181,9 @@ export class ClaudeRun {
     if (this.ended) return;
     this.stopped = true;
     this.send({ type: "control_request", request_id: "stop", request: { subtype: "interrupt" } });
-    setTimeout(() => { if (!this.ended) this.proc.kill(); }, 4000).unref();
+    setTimeout(() => { if (!this.ended) killTree(this.proc); }, 4000).unref();
   }
-  kill(): void { this.stopped = true; this.proc.kill(); }
+  kill(): void { this.stopped = true; killTree(this.proc, true); }
 
   private send(o: unknown): void { if (this.proc.stdin?.writable) this.proc.stdin.write(`${JSON.stringify(o)}\n`); }
 

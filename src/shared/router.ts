@@ -2,11 +2,13 @@ import type { Runner } from "./registry";
 import type { Capacity } from "./types";
 
 /** Free first: this computer, then Claude, then Grok (spec v1.2, section 2). Plain word rules, so choosing costs nothing. */
-const LOCAL = /\b(npm|build|byg (spillet|appen|exe)|exe|zip|pak(ke)?|simul\w*|rtp|matematik\w*|regn|runder|script|kør (alt|tests?|kontrol\w*))\b/i;
+// \b does not know æ, ø and å, so "ret" would be found inside "været". B is a real word start.
+const B = "(?<![\\wæøå])", word = (list: string): RegExp => new RegExp(`${B}(${list})(?![\\wæøå])`, "i");
+const LOCAL = word("npm|build|byg (spillet|appen|exe)|exe|zip|pak (spillet|appen)|simul[\\wæøå]*|regn|kør (alt|det hele|(alle )?tests?|kontrol[\\wæøå]*)|kør .*(matematik[\\wæøå]*|script|rtp|runder)");
 /** Only Grok has these connections and makes pictures */
-const GROK_ONLY = /\b(etsy|gelato|drive|billede\w*|symbol\w*|plakat\w*|asset\w*|render\w*|mockup\w*|grafikpakke)\b/i;
-const GROK = /\b(research\w*|undersøg\w*|marked\w*|trend\w*|konkurrent\w*|visuel\w*|qa|github)\b/i;
-const CODE = /\b(kode\w*|ret|fejl\w*|bug\w*|typescript|three|electron|refaktor\w*|animation\w*|motor\w*|knap\w*|menu\w*|lyd\w*|css|funktion\w*|implement\w*)\b/i;
+const GROK_ONLY = word("etsy|gelato|drive|billede[\\wæøå]*|symbol[\\wæøå]*|plakat[\\wæøå]*|asset[\\wæøå]*|render(s|e|ing)?|mockup[\\wæøå]*|grafikpakke");
+const GROK = word("research[\\wæøå]*|undersøg[\\wæøå]*|marked[\\wæøå]*|trend[\\wæøå]*|konkurrent[\\wæøå]*|visuel[\\wæøå]*|qa|github");
+const CODE = word("kode[\\wæøå]*|ret|fejl[\\wæøå]*|bug[\\wæøå]*|typescript|three(\\.js)?|electron|refaktor[\\wæøå]*|animation[\\wæøå]*|motor[\\wæøå]*|knap[\\wæøå]*|menu[\\wæøå]*|lyd[\\wæøå]*|css|funktion[\\wæøå]*|implement[\\wæøå]*|render.?loop[\\wæøå]*|renderer[\\wæøå]*|webgpu|shader[\\wæøå]*|indlæs[\\wæøå]*|flyt|større|mindre|hakker|skriv et script|tilføj|sæt");
 
 export interface Route { runner: Runner; why: string }
 export function route(prompt: string, fallback: Runner, grok: Capacity): Route {
@@ -18,4 +20,7 @@ export function route(prompt: string, fallback: Runner, grok: Capacity): Route {
   return { runner: fallback, why: "" };
 }
 /** Work that costs Grok a lot. Short messages are always let through. */
-export const heavyForGrok = (prompt: string): boolean => prompt.length > 160 || /\b(pakke\w*|asset\w*|research\w*|undersøg\w*|alle|bredt?|render\w*|billeder|symbol\w*)\b/i.test(prompt);
+export const heavyForGrok = (prompt: string): boolean => prompt.length > 160 || word("[\\wæøå-]*pakke[\\wæøå]*|asset[\\wæøå-]*|research[\\wæøå]*|undersøg[\\wæøå]*|alle|bredt?|renders?|billeder|symbol[\\wæøå]*").test(prompt);
+/** Which of the computer's own jobs the text asks for */
+export const jobFor = (prompt: string, jobs: { id: string; label: string }[]): string | undefined =>
+  jobs.find((j) => (j.label === "Test" ? word("tests?") : j.label === "Byg" ? word("build|byg") : word("kør|regn|simul[\\wæøå]*|kontrol[\\wæøå]*")).test(prompt))?.id;

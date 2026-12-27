@@ -26,6 +26,10 @@ assert.equal(via("Kør matematik igen"), "local_pc"); assert.equal(via("npm run 
 assert.equal(via("Ret fejlen i build"), "claude"); assert.equal(via("Gør animationen blødere", "grok"), "claude");
 assert.equal(via("Undersøg markedet"), "grok"); assert.equal(via("Undersøg markedet", "claude", "yellow"), "claude");
 assert.equal(via("Lav symboler til Malecón", "claude", "yellow"), "grok"); assert.equal(via(""), "claude");
+for (const [t, r] of [["Øg antallet af gratis runder fra 10 til 12", "claude"], ["Tilføj bonus runder til spillet", "claude"], ["Sæt RTP til 96,5 %", "claude"], ["Lav matematikken om til høj volatilitet", "claude"], ["Skriv et script der omdøber filer", "claude"],
+  ["Pak en asset-pakke til Malecón", "grok"], ["Lav en asset-pakke med symboler", "grok"], ["Kør alle tests", "local_pc"], ["Undersøg hvilke spil der har været mest populære", "grok"], ["Research om trends i året 2026", "grok"], ["Render loopet hakker", "claude"], ["Skift renderer til WebGPU", "claude"],
+  ["Indlæs asset-filerne i spillet", "claude"], ["Gør symbolerne større på mobil", "claude"], ["Flyt billederne til assets-mappen", "claude"], ["Lav nye symboler", "grok"], ["Byg spillet", "local_pc"]]) assert.equal(via(t), r, t);
+assert.ok(parseReset("resets Dec 30, 3pm", now).startsWith("2026-12-30"));
 assert.equal(heavyForGrok("Ja, den er fin"), false); assert.equal(heavyForGrok("Lav en asset-pakke"), true);
 
 const root = path.join(dir, "ws"), opened = [], cfg = { grokWebhookUrl: "", grokWebhookSecret: "", claudeBin: "", claudeMaxTurns: 5, driveSyncRoot: "", autoHandoffToClaude: false, projectWorkspaces: {}, gamesRoot: path.join(dir, "produktion"), usageDir: "" };
@@ -63,6 +67,13 @@ fs.writeFileSync(path.join(root, "departments/f1-night-ferry/inbox/grok/x.json")
 c.onFile("inbox", ""); await wait(120);
 assert.equal(c.detail("nf_hyperdome").tasks[0].status, "waiting_owner");
 
+// A suggestion for Grok is not sent before the owner says yes, and a held task is not closed by an answer to another one
+fs.writeFileSync(path.join(root, "departments/f1-night-ferry/inbox/claude/y.json"), JSON.stringify({ deskId: "nf_paused", prompt: "Lav plakater", runner: "grok" })); c.onFile("inbox", ""); await wait(120);
+const sug = c.detail("nf_paused").tasks[0]; assert.equal(fs.existsSync(path.join(root, "grok-bridge/outbox", `${sug.id}.json`)), false);
+c.accept(sug.id); await wait(120); assert.equal(fs.existsSync(path.join(root, "grok-bridge/outbox", `${sug.id}.json`)), true);
+c.setGrok("red"); const h2 = c.create("nf_paused", "Research", ["grok"], { hold: true }).taskIds[0], gp = path.join(root, "grok-bridge/nf_paused"); fs.mkdirSync(gp, { recursive: true });
+fs.writeFileSync(path.join(gp, "status.json"), "\ufeff" + JSON.stringify({ state: "waiting", summary: "Klar", updatedAt: new Date(Date.now() + 1000).toISOString() })); c.onFile("grok", path.join(gp, "status.json")); await wait(120);
+assert.equal(c.detail("nf_paused").tasks.find((t) => t.id === h2).status, "queued"); assert.equal(c.detail("nf_paused").tasks.find((t) => t.id === sug.id).status, "done"); c.cancel(h2);
 // Traffic light and queue
 const usage = () => JSON.parse(fs.readFileSync(path.join(root, "usage-state.json")));
 c.setGrok("red"); const held = c.create("nf_redline", "Research om dueller", ["grok"], { hold: true }).taskIds[0]; await wait(120);

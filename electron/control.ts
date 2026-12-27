@@ -26,7 +26,7 @@ export interface ControlHost {
   notify: (title: string, body: string) => void;
 }
 interface ExternalStatus { state?: string; summary?: string; updatedAt?: string; assets?: unknown; taskId?: string; lamp?: string; approval?: { required?: boolean; kind?: string; title?: string } }
-interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null }
+interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]> }
 
 const OPEN: Task["status"][] = ["queued", "running", "waiting_owner", "cooldown_hold", "ready_approval"];
 const KINDS: ApprovalKind[] = ["publish", "pricing", "external_message", "spend"];
@@ -44,7 +44,7 @@ export class Control {
   private runs = new Map<string, ClaudeRun>();
   private ext = new Map<string, ExternalStatus>();
   private broken = new Set<string>();
-  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null };
+  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null, tries: 0, dropped: {} };
   private grok: { capacity: Capacity; note: string; at: string } = { capacity: "green", note: "", at: "" };
   private lastUsage = "";
   private jobs = new Map<string, RunningJob>();
@@ -57,8 +57,12 @@ export class Control {
   private lastTasks = new Map<number, string>();
   private spaces = new Map<string, string>();
   private closing = false;
+  private grokSeen = new Map<string, number>();
 
-  constructor(readonly root: string, private cfg: ControlConfig, private host: ControlHost) {}
+  constructor(readonly root: string, private cfg: ControlConfig, private host: ControlHost) {
+    // The Drive letter may not be there yet. Then the local folder is used this time.
+    if (cfg.driveSyncRoot && !fs.existsSync(cfg.driveSyncRoot)) this.cfg = { ...cfg, driveSyncRoot: "" };
+  }
 
   get grokDir(): string { return path.join(this.cfg.driveSyncRoot || this.root, "grok-bridge"); }
   private get usageFile(): string { return path.join(this.cfg.usageDir || this.root, "usage-state.json"); }
@@ -86,8 +90,7 @@ export class Control {
     this.readInbox();
     this.bin = findClaude(this.cfg.claudeBin);
     this.save();
-    if (this.bin) this.login = await loggedIn(this.bin);
-    this.save();
+    if (this.bin) void loggedIn(this.bin).then((v) => { this.login = v; this.save(); this.tick(); }); // the window does not wait for this
     this.timer = setInterval(() => this.tick(), 20_000);
     this.tick();
   }
@@ -97,7 +100,7 @@ export class Control {
     if (this.timer) clearInterval(this.timer);
     for (const r of this.runs.values()) r.kill();
     stopJobs();
-    if (this.stateTimer) { clearTimeout(this.stateTimer); this.write(); }
+    if (this.stateTimer) { clearTimeout(this.stateTimer); try { this.write(); } catch { /* a locked file must not stop the app from closing */ } }
   }
 
   /* ---------- what the window asks for ---------- */
@@ -123,11 +126,21 @@ export class Control {
     return { ok: true, taskIds: made.map((t) => t.id) };
   }
 
+  /** A task Claude had begun is still in its conversation. Next time it is told to leave it alone. */
+  private drop(t: Task): void {
+    if (t.runner !== "claude" || t.status !== "cooldown_hold" || !t.sessionId) return;
+    (this.memory.dropped[t.deskId] ??= []).push(clamp(t.prompt, 200)); this.remember();
+  }
+
   reroute(taskId: string, runner: Runner): { ok: boolean } {
     const t = this.find(taskId);
     if (!t || !BRIDGES.includes(runner) || !["queued", "cooldown_hold", "failed"].includes(t.status)) return { ok: false };
-    t.routedFrom = t.runner; t.sessionId = null;
-    this.assign(t, runner);
+    // The other half of a "Claude+Grok" pair already does this
+    if (t.parallelGroup && this.tasks.some((x) => x !== t && x.parallelGroup === t.parallelGroup && x.runner === runner && !["cancelled", "failed"].includes(x.status))) return this.cancel(t.id);
+    if (runner !== t.runner) this.drop(t);
+    if (runner !== t.runner) t.routedFrom = t.runner;
+    t.sessionId = null;
+    this.assign(t, runner, runner === "grok" && this.grok.capacity === "red"); // on red it waits in the queue; "Kør nu" sends it
     this.save(); this.tick();
     return { ok: true };
   }
@@ -139,6 +152,7 @@ export class Control {
   cancel(taskId: string): { ok: boolean } {
     const t = this.find(taskId);
     if (!t || !OPEN.includes(t.status)) return { ok: false };
+    this.drop(t);
     this.runs.get(taskId)?.stop(); this.jobs.get(taskId)?.stop();
     this.patch(t, { status: "cancelled", summary: "Stoppet", unseen: false });
     if (t.runner === "grok") fs.rmSync(path.join(this.grokDir, "outbox", `${t.id}.json`), { force: true });
@@ -256,7 +270,7 @@ export class Control {
         const file = path.join(dir, e.name), j = readJson<Partial<Task>>(file), desk = j?.deskId ? deskById(j.deskId) : undefined;
         if (!j) continue; // half written
         if (desk && desk.floor === f && desk.kind === "project" && typeof j.prompt === "string" && j.prompt.trim()) {
-          const t = this.add(desk, BRIDGES.includes(j.runner as Runner) ? (j.runner as Runner) : w, j.prompt.trim().slice(0, 4000), null);
+          const t = this.add(desk, BRIDGES.includes(j.runner as Runner) ? (j.runner as Runner) : w, j.prompt.trim().slice(0, 4000), null, { suggest: true });
           Object.assign(t, { createdBy: w, status: "waiting_owner", unseen: true, summary: clamp(`Forslag: ${t.prompt}`) });
         }
         fs.rmSync(file, { force: true });
@@ -270,13 +284,13 @@ export class Control {
     const t = this.find(taskId);
     if (!t || t.createdBy === "owner" || t.status !== "waiting_owner") return { ok: false };
     t.createdBy = "owner";
-    this.assign(t, t.runner); this.save(); this.tick();
+    this.assign(t, t.runner, t.runner === "grok" && this.grok.capacity === "red"); this.save(); this.tick();
     return { ok: true };
   }
 
   /* ---------- the queue ---------- */
 
-  private add(desk: DeskDef, runner: Runner, prompt: string, group: string | null, more: { urgent?: boolean; hold?: boolean; job?: string } = {}): Task {
+  private add(desk: DeskDef, runner: Runner, prompt: string, group: string | null, more: { urgent?: boolean; hold?: boolean; job?: string; suggest?: boolean } = {}): Task {
     const base = `t_${this.stamp()}_${desk.id}`;
     let id = base; for (let i = 2; this.find(id); i++) id = `${base}_${i}`;
     const t: Task = {
@@ -284,7 +298,8 @@ export class Control {
       grokEligible: GROK_WORK.test(prompt) && !NOT_GROK.test(prompt), routedFrom: null, parallelGroup: group, sessionId: null,
       approval: this.approval(), resultFiles: [], summary: clamp(prompt || "Egen opgave"), createdBy: "owner", createdAt: now(), updatedAt: now(), ...(more.urgent ? { urgent: true } : {}), ...(more.job ? { job: more.job } : {}),
     };
-    this.tasks.push(t); this.assign(t, runner, more.hold);
+    this.tasks.push(t);
+    if (!more.suggest) this.assign(t, runner, more.hold); // a suggestion is sent nowhere before the owner says so
     return t;
   }
 
@@ -331,7 +346,7 @@ export class Control {
     if (!t || !["queued", "cooldown_hold"].includes(t.status)) return { ok: false };
     if (t.runner === "grok") { if (t.holdReason !== "grok") return { ok: false }; t.holdReason = null; void this.sendGrok(t, deskById(t.deskId)!); this.save(); return { ok: true }; }
     this.tasks = [t, ...this.tasks.filter((x) => x !== t)]; // first in line
-    this.memory.retryAt = 0; t.status = "queued"; t.holdReason = null;
+    this.memory.retryAt = 0; this.memory.tries = 0; t.status = "queued"; t.holdReason = null;
     this.save(); this.tick();
     return { ok: true };
   }
@@ -368,13 +383,18 @@ export class Control {
   private tick(): void {
     if (this.closing) return;
     this.readInbox();
+    // Windows can drop a file event. Only this computer's own disk is looked at, never Grok itself.
+    for (const d of DESKS) {
+      const m = fs.statSync(path.join(this.grokDir, d.id, "status.json"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+      if (m > (this.grokSeen.get(d.id) ?? 0)) { this.grokSeen.set(d.id, m); this.readStatus("grok", d.id, true); }
+    }
     if (this.memory.cooldownSince) {
       if (Date.now() < this.memory.retryAt) return;
       Object.assign(this.memory, { cooldownSince: null, resetsAt: null, retryAt: 0 });
       for (const t of this.tasks) if (t.status === "cooldown_hold") { t.status = "queued"; t.holdReason = null; }
       this.remember(); this.save();
     }
-    if (!this.bin || this.login === false) return;
+    if (!this.bin || !this.login) return;
     // One at a time saves usage. A run that waits for the owner does not hold up the next one.
     if ([...this.runs.values()].some((r) => !r.asking)) return;
     const busy = new Set([...this.runs.keys()].map((id) => this.find(id)?.deskId));
@@ -386,8 +406,10 @@ export class Control {
     const desk = deskById(t.deskId)!, cwd = this.workspace(desk), always = this.memory.always[t.deskId] ?? [];
     fs.mkdirSync(path.join(cwd, "out"), { recursive: true });
     this.patch(t, { status: "running", workspacePath: cwd });
+    const gone = this.memory.sessions[t.deskId] ? this.memory.dropped[t.deskId] ?? [] : [];
+    delete this.memory.dropped[t.deskId];
     const run: ClaudeRun = new ClaudeRun({
-      bin: this.bin!, cwd, prompt: t.prompt, sessionId: this.memory.sessions[t.deskId] ?? null, maxTurns: this.cfg.claudeMaxTurns,
+      bin: this.bin!, cwd, prompt: gone.length ? `${t.prompt}\n\n(Lav ikke disse. De er flyttet eller slettet: ${gone.map((x) => `"${x}"`).join(", ")})` : t.prompt, sessionId: this.memory.sessions[t.deskId] ?? null, maxTurns: this.cfg.claudeMaxTurns,
       allow: always, addDirs: [], dataDir: path.join(this.root, "claude-bridge", t.deskId),
     }, {
       onSession: (id) => { t.sessionId = id; },
@@ -407,11 +429,11 @@ export class Control {
 
   private finished(t: Task, desk: DeskDef, r: RunResult): void {
     if (r.sessionId && !r.lostSession) this.memory.sessions[t.deskId] = r.sessionId;
-    if (!r.ok && !r.stopped) this.memory.lastError = clamp(r.text, 200); else if (r.ok) this.memory.lastError = null;
+    if (!r.ok && !r.stopped) this.memory.lastError = clamp(r.text, 200); else if (r.ok) Object.assign(this.memory, { lastError: null, tries: 0 });
     if (t.status === "cancelled") { /* the owner stopped it */ }
     else if (r.lostSession) { delete this.memory.sessions[t.deskId]; t.status = "queued"; }
     else if (r.cooldown) {
-      this.memory.cooldownSince ??= now(); this.memory.resetsAt = r.resetsAt; this.memory.retryAt = sleepUntil(r.resetsAt);
+      this.memory.cooldownSince ??= now(); this.memory.resetsAt = r.resetsAt; this.memory.retryAt = r.resetsAt ? sleepUntil(r.resetsAt) : Date.now() + Math.min(20, 2 ** this.memory.tries++) * RETRY; // unknown: 15 min, 30, 60 … 5 hours
       for (const q of this.tasks) if (q.runner === "claude" && (q === t || q.status === "queued")) Object.assign(q, { status: "cooldown_hold", holdReason: "cooldown", summary: clamp(q.prompt), reply: undefined, updatedAt: now() });
       this.host.notify("Claude holder pause", "Køen bliver liggende og fortsætter selv.");
     } else if (r.outOfTurns) this.patch(t, { status: "done", unseen: true, summary: "Nåede ikke det hele. Skriv: fortsæt" });
@@ -509,12 +531,14 @@ export class Control {
     return a?.required ? { required: true, kind, title: clamp(a.title ?? "", 60), status: "pending" } : { required: false, kind: null, status: null };
   }
   private grokFiles(deskId: string): string[] { return [...new Set(this.tasks.filter((t) => t.deskId === deskId && t.runner === "grok").flatMap((t) => t.resultFiles))]; }
-  private newestGrok(deskId: string): Task | undefined { return this.tasks.filter((t) => t.deskId === deskId && t.runner === "grok" && t.status !== "cancelled").at(-1); }
+  private newestGrok(deskId: string): Task | undefined { return this.tasks.filter((t) => t.deskId === deskId && t.runner === "grok" && t.status !== "cancelled" && t.holdReason !== "grok").at(-1); }
   private find(id: string): Task | undefined { return this.tasks.find((t) => t.id === id); }
   private patch(t: Task, p: Partial<Task>): void { Object.assign(t, p, { updatedAt: now() }); this.save(); }
   private stamp(): string { const d = new Date(), p = (n: number) => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; }
-  private remember(): void { writeJson(path.join(this.root, "kontoret-memory.json"), this.memory); }
-  private save(): void { this.stateTimer ??= setTimeout(() => this.write(), 60); }
+  private remember(): void { try { writeJson(path.join(this.root, "kontoret-memory.json"), this.memory); } catch { /* saved again with the next change */ } }
+  private save(wait = 60): void {
+    this.stateTimer ??= setTimeout(() => { try { this.write(); } catch { this.stateTimer = null; if (!this.closing) this.save(1000); } }, wait); // locked by a sync program: try again
+  }
 
   private write(): void {
     this.stateTimer = null;
@@ -528,13 +552,13 @@ export class Control {
     for (const f of ACTIVE_FLOORS) {
       const tasks = this.tasks.filter((t) => deskById(t.deskId)!.floor === f), text = JSON.stringify(tasks);
       if (this.lastTasks.get(f) === text) continue;
-      this.lastTasks.set(f, text);
       writeJson(this.deptFile(f), { schemaVersion: SCHEMA, floor: f, department: floorId(f), revision: this.revision + 1, updatedAt: now(), tasks });
+      this.lastTasks.set(f, text);
     }
     this.revision++;
     this.lastState = this.build();
     writeJson(path.join(this.root, "kontoret-state.json"), this.lastState);
-    const u = JSON.stringify(this.lastState.usage); if (u !== this.lastUsage) { this.lastUsage = u; writeJson(this.usageFile, this.lastState.usage); }
+    const u = JSON.stringify(this.lastState.usage); if (u !== this.lastUsage) { writeJson(this.usageFile, this.lastState.usage); this.lastUsage = u; }
     this.host.emit(this.lastState);
   }
 }
