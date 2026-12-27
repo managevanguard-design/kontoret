@@ -30,12 +30,12 @@ export interface Floor1Build {
   pinboard: THREE.Mesh;
 }
 
-const DESK_LAYOUT: Array<{ deskId: string; pos: [number, number, number]; rot: number }> = [
-  { deskId: "nf_hyperdome", pos: [-2.6, 0, -1.4], rot: 0.18 },
-  { deskId: "nf_redline", pos: [0.3, 0, -2.5], rot: 0 },
-  { deskId: "nf_malecon", pos: [3.1, 0, -1.1], rot: -0.22 },
-  { deskId: "nf_stormwatch", pos: [-1.4, 0, 1.6], rot: 0.35 },
-  { deskId: "nf_grok_visuals", pos: [1.8, 0, 1.9], rot: -0.28 },
+const DESK_LAYOUT: Array<{ deskId: string; pos: [number, number, number]; rot: number; screen?: string }> = [
+  { deskId: "nf_hyperdome", pos: [-2.6, 0, -1.4], rot: 0.18, screen: "screens/screen_hyperdome.png" },
+  { deskId: "nf_redline", pos: [0.3, 0, -2.5], rot: 0, screen: "screens/screen_redline.png" },
+  { deskId: "nf_malecon", pos: [3.1, 0, -1.1], rot: -0.22, screen: "screens/screen_malecon.png" },
+  { deskId: "nf_stormwatch", pos: [-1.4, 0, 1.6], rot: 0.35, screen: "screens/screen_stormwatch.png" },
+  { deskId: "nf_grok_visuals", pos: [1.8, 0, 1.9], rot: -0.28, screen: "screens/screen_hyperdome.png" },
   { deskId: "nf_paused", pos: [4.3, 0, 2.6], rot: -0.45 },
 ];
 
@@ -55,9 +55,10 @@ export async function buildFloor1(mats: MaterialLibrary, desksState: DeskState[]
   left.position.set(-W / 2, H / 2, 0);
   group.add(left);
 
-  const back = box(W, H, 0.18, mats.concrete);
+  const back = box(W, H, 0.18, mats.walnut);
   back.position.set(0, H / 2, -D / 2);
   group.add(back);
+  addWalnutSlatWallZ(group, mats, -D / 2 + 0.16, W, H);
 
   const front = box(W, H, 0.18, mats.concrete);
   front.position.set(0, H / 2, D / 2);
@@ -72,44 +73,85 @@ export async function buildFloor1(mats: MaterialLibrary, desksState: DeskState[]
     loadTexture("textures/poster_nf_3.png"),
   ]);
   posters.forEach((tex, i) => {
-    const frame = box(0.82, 1.08, 0.04, mats.walnut);
-    frame.position.set(-W / 2 + 0.14, 1.78, -2.4 + i * 1.05);
+    const frame = box(1.02, 1.34, 0.04, mats.walnut);
+    frame.position.set(-W / 2 + 0.2, 1.82, -2.55 + i * 1.18);
     frame.rotation.y = Math.PI / 2;
     group.add(frame);
     const poster = mesh(
-      new THREE.PlaneGeometry(0.72, 0.96),
-      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.18 }),
+      new THREE.PlaneGeometry(0.92, 1.22),
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.55,
+        emissive: 0xffffff,
+        emissiveMap: tex,
+        emissiveIntensity: 0.58,
+      }),
       { cast: false },
     );
-    poster.position.set(-W / 2 + 0.17, 1.78, -2.4 + i * 1.05);
+    poster.position.set(-W / 2 + 0.23, 1.82, -2.55 + i * 1.18);
     poster.rotation.y = Math.PI / 2;
     group.add(poster);
+
+    const fixture = box(0.28, 0.04, 0.08, mats.obsidian);
+    fixture.position.set(-W / 2 + 0.42, 2.58, -2.55 + i * 1.18);
+    fixture.rotation.y = Math.PI / 2;
+    group.add(fixture);
+    const fixtureGlow = box(0.22, 0.012, 0.04, new THREE.MeshStandardMaterial({
+      color: 0xffb86b,
+      emissive: 0xffb86b,
+      emissiveIntensity: 2.2,
+    }));
+    fixtureGlow.position.set(-W / 2 + 0.4, 2.55, -2.55 + i * 1.18);
+    fixtureGlow.rotation.y = Math.PI / 2;
+    group.add(fixtureGlow);
+
+    const picture = new THREE.SpotLight(0xffb86b, 16, 5.4, 0.64, 0.46, 1.55);
+    picture.position.set(-W / 2 + 1.35, 2.95, -2.55 + i * 1.18);
+    picture.target.position.set(-W / 2 + 0.2, 1.82, -2.55 + i * 1.18);
+    group.add(picture);
+    group.add(picture.target);
   });
 
   const pinTex = await loadTexture("textures/wall_night_ferry_pinboard.png");
   const pinboard = mesh(
     new THREE.PlaneGeometry(2.35, 1.32),
-    new THREE.MeshStandardMaterial({ map: pinTex, roughness: 0.65, emissive: 0xffffff, emissiveMap: pinTex, emissiveIntensity: 0.12 }),
+    new THREE.MeshStandardMaterial({
+      map: pinTex,
+      roughness: 0.65,
+      emissive: 0xffffff,
+      emissiveMap: pinTex,
+      emissiveIntensity: 0.22,
+    }),
     { cast: false, name: "nf_pinboard" },
   );
-  pinboard.position.set(-W / 2 + 0.16, 1.62, 2.55);
+  pinboard.position.set(-W / 2 + 0.22, 1.62, 2.55);
   pinboard.rotation.y = Math.PI / 2;
   group.add(pinboard);
 
+  const pinLight = new THREE.SpotLight(0xffb86b, 7, 5, 0.7, 0.5, 1.6);
+  pinLight.position.set(-W / 2 + 1.5, 2.9, 2.55);
+  pinLight.target.position.set(-W / 2 + 0.2, 1.62, 2.55);
+  group.add(pinLight);
+  group.add(pinLight.target);
+
   const arcade = await resolveProp("arcade_night_ferry", () => createArcade(mats));
-  arcade.position.set(-6.15, 0, 0.85);
-  const arcadeGlow = new THREE.PointLight(0xffb86b, 1.4, 3.2, 2);
-  arcadeGlow.position.set(-5.7, 1.35, 0.95);
-  group.add(arcadeGlow);
+  arcade.position.set(-5.85, 0, 1.55);
   arcade.rotation.y = Math.PI / 2;
   group.add(arcade);
+  const arcadeGlow = new THREE.PointLight(0xffb86b, 3.4, 4.2, 1.6);
+  arcadeGlow.position.set(-5.7, 1.35, 0.95);
+  group.add(arcadeGlow);
 
-  const posterSpot = new THREE.SpotLight(0xffb86b, 5.2, 8, 0.78, 0.5, 2);
-  posterSpot.position.set(-4.8, 3.05, -0.6);
-  posterSpot.target.position.set(-7.1, 1.65, -0.4);
-  posterSpot.castShadow = true;
-  group.add(posterSpot);
-  group.add(posterSpot.target);
+  const posterFill = new THREE.PointLight(0xffb86b, 5.5, 5.5, 1.6);
+  posterFill.position.set(-5.7, 2.05, -1.15);
+  group.add(posterFill);
+
+  const wallWash = new THREE.SpotLight(0xffb86b, 9, 8, 0.85, 0.55, 1.6);
+  wallWash.position.set(-4.6, 3.05, -0.4);
+  wallWash.target.position.set(-7.1, 1.5, -0.2);
+  wallWash.castShadow = true;
+  group.add(wallWash);
+  group.add(wallWash.target);
 
   const elevator = createElevator(mats);
   elevator.position.set(0, 0, D / 2 - 0.2);
@@ -120,11 +162,27 @@ export async function buildFloor1(mats: MaterialLibrary, desksState: DeskState[]
   angels.position.set(0.2, 0, 4.2);
   group.add(angels);
 
+  const moon = new THREE.DirectionalLight(0x8eadd4, 0.72);
+  moon.position.set(8, 4.5, 1.5);
+  group.add(moon);
+
+  const moonSpill = new THREE.SpotLight(0x7ea0cc, 6.2, 13, 0.95, 0.68, 1.65);
+  moonSpill.position.set(6.4, 2.8, 0.2);
+  moonSpill.target.position.set(2.2, 0.1, 0.4);
+  group.add(moonSpill);
+  group.add(moonSpill.target);
+
+  const backWash = new THREE.SpotLight(0xffb86b, 10, 9, 0.9, 0.55, 1.6);
+  backWash.position.set(0.2, 3.05, -2.4);
+  backWash.target.position.set(0.1, 1.5, -5.4);
+  group.add(backWash);
+  group.add(backWash.target);
+
   const deskRigs: DeskRig[] = [];
   const interactives: THREE.Object3D[] = [elevator, arcade];
-  const lights: THREE.Light[] = [posterSpot, arcadeGlow];
+  const lights: THREE.Light[] = [wallWash, arcadeGlow, moonSpill, backWash, posterFill];
 
-  const screenTex = await makeDeskScreenTexture();
+  const fallbackScreen = await makeDeskScreenTexture();
 
   for (const layout of DESK_LAYOUT) {
     const state = desksState.find((d) => d.deskId === layout.deskId) ?? NIGHT_FERRY_DESKS[0];
@@ -142,17 +200,22 @@ export async function buildFloor1(mats: MaterialLibrary, desksState: DeskState[]
     lamp.rotation.y = layout.rot + 0.4;
     group.add(lamp);
 
+    const screenTex = layout.screen ? await loadTexture(layout.screen) : fallbackScreen;
     applyScreenTexture(desk, "screen_main", screenTex);
     applyScreenTexture(desk, "screen_side", screenTex);
 
-    const spot = new THREE.SpotLight(0xffb86b, 0, 6.4, 0.78, 0.62, 2);
-    spot.position.set(lamp.position.x, 1.32, lamp.position.z);
+    const spot = new THREE.SpotLight(0xffb86b, 0, 7.2, 0.82, 0.62, 1.6);
+    spot.position.set(lamp.position.x, 1.34, lamp.position.z);
     spot.target.position.set(layout.pos[0], 0.75, layout.pos[2]);
     if (state.status !== "paused") {
-      const bounce = new THREE.PointLight(0xffb86b, 1.15, 3.6, 2);
-      bounce.position.set(layout.pos[0], 1.35, layout.pos[2]);
+      const bounce = new THREE.PointLight(0xffb86b, 2.2, 4.4, 1.7);
+      bounce.position.set(layout.pos[0], 1.28, layout.pos[2]);
       group.add(bounce);
       lights.push(bounce);
+      const screenSpill = new THREE.PointLight(0xffc48a, 1.6, 2.4, 1.7);
+      screenSpill.position.set(layout.pos[0], 1.05, layout.pos[2] + 0.15);
+      group.add(screenSpill);
+      lights.push(screenSpill);
     }
     spot.castShadow = true;
     spot.shadow.mapSize.set(1024, 1024);
@@ -162,7 +225,7 @@ export async function buildFloor1(mats: MaterialLibrary, desksState: DeskState[]
     lights.push(spot);
 
     setDeskLampState(desk, lamp, state.status);
-    spot.intensity = state.status === "paused" ? 0 : state.status === "waiting" ? 6.4 : 5.8;
+    spot.intensity = state.status === "paused" ? 0 : state.status === "waiting" ? 5.2 : 4.6;
 
     deskRigs.push({ deskId: layout.deskId, desk, lamp, spot });
     interactives.push(desk);
@@ -182,6 +245,16 @@ export async function buildFloor1(mats: MaterialLibrary, desksState: DeskState[]
   };
 }
 
+function addWalnutSlatWallZ(group: THREE.Group, mats: MaterialLibrary, z: number, W: number, H: number): void {
+  const count = 34;
+  for (let i = 0; i < count; i++) {
+    const x = -W / 2 + 0.4 + (i / (count - 1)) * (W - 0.8);
+    const slat = box(0.06, H - 0.18, 0.045, mats.walnut);
+    slat.position.set(x, H / 2, z);
+    group.add(slat);
+  }
+}
+
 function addUndulatingCeiling(group: THREE.Group, mats: MaterialLibrary, W: number, D: number, H: number): void {
   const backing = mesh(new THREE.PlaneGeometry(W, D), mats.obsidian);
   backing.rotation.x = Math.PI / 2;
@@ -197,13 +270,28 @@ function addUndulatingCeiling(group: THREE.Group, mats: MaterialLibrary, W: numb
     slat.rotation.x = Math.cos((i / slatCount) * Math.PI * 2.2) * 0.08;
     group.add(slat);
   }
+
+  for (let i = 0; i < 5; i++) {
+    const beam = box(0.16, 0.18, D - 0.5, mats.walnut);
+    beam.position.set(-4.5 + i * 2.2, H - 0.28, 0);
+    group.add(beam);
+  }
 }
 
 async function addHarborWindows(group: THREE.Group, W: number, D: number, H: number): Promise<void> {
   const pano = await loadTexture("textures/env_harbor_night_panorama.png");
+  const sky = mesh(
+    new THREE.PlaneGeometry(20, 10),
+    new THREE.MeshBasicMaterial({ color: 0x1c2d48 }),
+    { cast: false, receive: false },
+  );
+  sky.position.set(W / 2 + 2.7, 2.4, 0);
+  sky.rotation.y = -Math.PI / 2;
+  group.add(sky);
+
   const backdrop = mesh(
     new THREE.PlaneGeometry(18, 8),
-    new THREE.MeshBasicMaterial({ map: pano }),
+    new THREE.MeshBasicMaterial({ map: pano, color: 0xd8e4f4, toneMapped: false }),
     { cast: false, receive: false },
   );
   backdrop.position.set(W / 2 + 2.4, 2.1, 0);
@@ -211,34 +299,50 @@ async function addHarborWindows(group: THREE.Group, W: number, D: number, H: num
   group.add(backdrop);
 
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x8aa0b8,
-    roughness: 0.06,
-    metalness: 0.05,
-    transmission: 0.72,
-    thickness: 0.05,
+    color: 0x9bb4cc,
+    roughness: 0.05,
+    metalness: 0.04,
+    transmission: 0.78,
+    thickness: 0.04,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.18,
     side: THREE.DoubleSide,
+    envMapIntensity: 1.1,
   });
 
-  const segments = 9;
-  for (let i = 0; i < segments; i++) {
-    const t = i / (segments - 1);
-    const z = -D / 2 + 0.6 + t * (D - 1.2);
-    const curve = Math.sin(t * Math.PI) * 0.35;
-    const pane = mesh(new THREE.PlaneGeometry(0.08, H - 0.25), glassMat, { cast: false });
-    pane.rotation.y = Math.PI / 2;
-    pane.position.set(W / 2 - 0.08 - curve, H / 2, z);
-    group.add(pane);
+  const steel = new THREE.MeshStandardMaterial({
+    color: 0x12151a,
+    roughness: 0.38,
+    metalness: 0.62,
+    envMapIntensity: 0.9,
+  });
 
-    const mullion = box(0.08, H - 0.1, 0.08, new THREE.MeshStandardMaterial({ color: 0x14171c, roughness: 0.4, metalness: 0.5 }));
-    mullion.position.set(W / 2 - 0.06 - curve, H / 2, z - (D - 1.2) / segments / 2);
+  const segments = 8;
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const z = -D / 2 + 0.45 + t * (D - 0.9);
+    const curve = Math.sin(t * Math.PI) * 0.28;
+    const mullion = box(0.1, H - 0.08, 0.1, steel);
+    mullion.position.set(W / 2 - 0.08 - curve, H / 2, z);
     group.add(mullion);
   }
 
-  const header = box(0.16, 0.12, D - 0.4, new THREE.MeshStandardMaterial({ color: 0x14171c, metalness: 0.45, roughness: 0.4 }));
+  for (let i = 0; i < segments; i++) {
+    const t = (i + 0.5) / segments;
+    const z = -D / 2 + 0.45 + t * (D - 0.9);
+    const curve = Math.sin(t * Math.PI) * 0.28;
+    const pane = mesh(new THREE.PlaneGeometry((D - 0.9) / segments - 0.08, H - 0.28), glassMat, { cast: false });
+    pane.rotation.y = Math.PI / 2;
+    pane.position.set(W / 2 - 0.1 - curve, H / 2, z);
+    group.add(pane);
+  }
+
+  const header = box(0.16, 0.12, D - 0.3, steel);
   header.position.set(W / 2 - 0.1, H - 0.08, 0);
   group.add(header);
+  const sill = box(0.18, 0.1, D - 0.3, steel);
+  sill.position.set(W / 2 - 0.1, 0.08, 0);
+  group.add(sill);
 }
 
 async function makeDeskScreenTexture(): Promise<THREE.CanvasTexture> {
@@ -251,9 +355,6 @@ async function makeDeskScreenTexture(): Promise<THREE.CanvasTexture> {
   ctx.fillStyle = "#c8a165";
   ctx.font = "28px sans-serif";
   ctx.fillText("Night Ferry", 28, 64);
-  ctx.fillStyle = "#8a8175";
-  ctx.font = "18px sans-serif";
-  ctx.fillText("Studio desk", 28, 98);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -261,6 +362,6 @@ async function makeDeskScreenTexture(): Promise<THREE.CanvasTexture> {
 
 export function applyDeskStatus(rig: DeskRig, status: DeskState["status"]): void {
   setDeskLampState(rig.desk, rig.lamp, status);
-  rig.spot.intensity = status === "paused" ? 0 : status === "waiting" ? 6.4 : 5.8;
+  rig.spot.intensity = status === "paused" ? 0 : status === "waiting" ? 5.2 : 4.6;
   rig.spot.color = new THREE.Color(status === "waiting" ? 0xf59e0b : 0xffb86b);
 }

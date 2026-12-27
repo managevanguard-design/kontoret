@@ -30,7 +30,7 @@ export function createPostFx(
   ssao.maxDistance = 0.14;
   composer.addPass(ssao);
 
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.28, 0.4, 0.88);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.18, 0.35, 0.92);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
@@ -47,11 +47,11 @@ export function createPostFx(
       if (level === "high") {
         ssao.enabled = true;
         bloom.enabled = true;
-        bloom.strength = 0.35;
+        bloom.strength = 0.22;
       } else if (level === "medium") {
         ssao.enabled = false;
         bloom.enabled = true;
-        bloom.strength = 0.28;
+        bloom.strength = 0.16;
       } else {
         ssao.enabled = false;
         bloom.enabled = false;

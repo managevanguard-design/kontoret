@@ -98,7 +98,7 @@ export function applyScreenTexture(root: THREE.Object3D, nodeName: string, textu
       map: texture,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: texture,
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.92,
       roughness: 0.28,
       metalness: 0.05,
     });

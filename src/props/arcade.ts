@@ -7,8 +7,7 @@ export function createArcade(mats: MaterialLibrary): THREE.Group {
   g.name = "arcade_night_ferry";
   g.userData.interactive = "arcade";
 
-  const body = roundedBox(0.68, 1.62, 0.7, 0.02, mats.obsidian);
-  body.rotation.x = Math.PI / 2;
+  const body = roundedBox(0.68, 1.62, 0.7, 0.02, mats.charcoal);
   body.position.y = 0.84;
   g.add(body);
 
@@ -36,7 +35,7 @@ export function createArcade(mats: MaterialLibrary): THREE.Group {
   const screen = box(0.5, 0.38, 0.02, new THREE.MeshStandardMaterial({
     color: 0x1a1208,
     emissive: 0xc8a165,
-    emissiveIntensity: 0.7,
+    emissiveIntensity: 1.15,
     roughness: 0.25,
   }), "arcade_screen");
   screen.position.set(0, 1.28, 0.28);

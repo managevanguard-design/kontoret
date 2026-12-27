@@ -64,7 +64,7 @@ function pbrMaterial(
     roughness: 1,
     normalScale: new THREE.Vector2(opts.normalScale, opts.normalScale),
     color: opts.color ?? 0xffffff,
-    envMapIntensity: 0.35,
+    envMapIntensity: 1.05,
   });
 }
 
@@ -77,29 +77,32 @@ export async function loadMaterials(assetRoot: string): Promise<MaterialLibrary>
   ]);
 
   return {
-    concrete: pbrMaterial(concrete, { metalness: 0, normalScale: 0.85 }),
-    walnut: pbrMaterial(walnut, { metalness: 0, normalScale: 0.65 }),
+    concrete: pbrMaterial(concrete, { metalness: 0, normalScale: 0.85, color: 0xcfc8bc }),
+    walnut: pbrMaterial(walnut, { metalness: 0, normalScale: 0.65, color: 0xc9a078 }),
     brass: pbrMaterial(brass, { metalness: 0.92, normalScale: 0.35, color: 0xffe2b0 }),
-    floor: pbrMaterial(floor, { metalness: 0.05, normalScale: 0.5 }),
+    floor: pbrMaterial(floor, { metalness: 0.16, normalScale: 0.5, color: 0x7a756e }),
     leather: new THREE.MeshPhysicalMaterial({
-      color: 0x2a221c,
-      roughness: 0.48,
+      color: 0x6b3d28,
+      roughness: 0.5,
       metalness: 0.04,
-      sheen: 0.55,
-      sheenColor: new THREE.Color(0x3a2a22),
-      sheenRoughness: 0.4,
-      clearcoat: 0.18,
-      clearcoatRoughness: 0.55,
+      sheen: 0.75,
+      sheenColor: new THREE.Color(0xa86a42),
+      sheenRoughness: 0.36,
+      clearcoat: 0.16,
+      clearcoatRoughness: 0.46,
+      envMapIntensity: 1.05,
     }),
     obsidian: new THREE.MeshStandardMaterial({
-      color: 0x0c0e12,
-      roughness: 0.42,
-      metalness: 0.18,
+      color: 0x2a2e34,
+      roughness: 0.4,
+      metalness: 0.28,
+      envMapIntensity: 0.95,
     }),
     steel: new THREE.MeshStandardMaterial({
-      color: 0x1a1d22,
-      roughness: 0.38,
-      metalness: 0.72,
+      color: 0x3c424a,
+      roughness: 0.32,
+      metalness: 0.82,
+      envMapIntensity: 1.2,
     }),
     glass: new THREE.MeshPhysicalMaterial({
       color: 0x1a222c,
@@ -123,19 +126,22 @@ export async function loadMaterials(assetRoot: string): Promise<MaterialLibrary>
       side: THREE.DoubleSide,
     }),
     rubber: new THREE.MeshStandardMaterial({
-      color: 0x111214,
+      color: 0x1c1e22,
       roughness: 0.86,
       metalness: 0.02,
+      envMapIntensity: 0.55,
     }),
     charcoal: new THREE.MeshStandardMaterial({
-      color: 0x2a2d32,
+      color: 0x3a3e44,
       roughness: 0.62,
       metalness: 0.08,
+      envMapIntensity: 0.8,
     }),
     wool: new THREE.MeshStandardMaterial({
-      color: 0x1c1e22,
+      color: 0x2c2a28,
       roughness: 0.92,
       metalness: 0,
+      envMapIntensity: 0.55,
     }),
     screen: new THREE.MeshStandardMaterial({
       color: 0x0a0c10,

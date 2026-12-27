@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { loadMaterials } from "./engine/materials";
+import { createStudioEnvironment } from "./engine/environment";
 import { createPostFx } from "./engine/postfx";
 import { loadTexture } from "./engine/assets";
 import { buildFloor0 } from "./floors/floor0";
@@ -28,13 +29,13 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.38;
+renderer.toneMappingExposure = 1.42;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0b0d10);
-scene.fog = new THREE.Fog(0x0b0d10, 18, 42);
+scene.background = new THREE.Color(0x12151a);
+scene.fog = new THREE.Fog(0x16181c, 26, 56);
 
 const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.08, 80);
 const player = new FirstPerson(camera, canvas);
@@ -70,12 +71,13 @@ async function boot(): Promise<void> {
   scene.add(floor1.group);
   floor1.group.visible = false;
 
-  scene.add(new THREE.AmbientLight(0x1a1e26, 0.07));
-  scene.add(new THREE.HemisphereLight(0x1e2430, 0x0b0d10, 0.07));
+  scene.environment = createStudioEnvironment(renderer);
+  scene.add(new THREE.AmbientLight(0x1c1612, 0.16));
+  scene.add(new THREE.HemisphereLight(0x1e2a3d, 0x1c1612, 0.64));
 
   postfx = createPostFx(renderer, scene, camera);
   if (shot) postfx.setQuality("medium");
-  if (shot === "floor1") {
+  if (shot === "floor1" || shot === "desk") {
     floor = 1;
     floor0.group.visible = false;
     floor1.group.visible = true;
@@ -95,15 +97,27 @@ async function boot(): Promise<void> {
 function applySpawn(): void {
   const current = floor === 0 ? floor0 : floor1;
   if (!current) return;
-  if (shot === "floor0" || (shot && floor === 0 && shot !== "floor1")) {
-    camera.position.set(-2.15, 1.48, 4.55);
-    camera.lookAt(0.85, 1.16, -1.7);
+  if (shot === "floor0" || (shot && floor === 0 && shot !== "floor1" && shot !== "desk")) {
+    camera.fov = 70;
+    camera.updateProjectionMatrix();
+    camera.position.set(-0.15, 1.38, 5.55);
+    camera.lookAt(-0.75, 1.14, -1.7);
     player.enabled = false;
     return;
   }
   if (shot === "floor1") {
-    camera.position.set(-1.7, 1.52, 4.05);
-    camera.lookAt(-0.4, 1.15, -1.0);
+    camera.fov = 66;
+    camera.updateProjectionMatrix();
+    camera.position.set(-4.55, 1.46, 4.35);
+    camera.lookAt(-0.75, 1.18, -0.7);
+    player.enabled = false;
+    return;
+  }
+  if (shot === "desk") {
+    camera.fov = 50;
+    camera.updateProjectionMatrix();
+    camera.position.set(-1.85, 1.38, 0.28);
+    camera.lookAt(-2.58, 1.08, -1.38);
     player.enabled = false;
     return;
   }

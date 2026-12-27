@@ -41,9 +41,9 @@ async function capture(name, url) {
 }
 
 try {
-  await capture("floor0_garage_lobby", "http://127.0.0.1:4173/?shot=floor0");
-  await capture("floor1_night_ferry_games", "http://127.0.0.1:4173/?shot=floor1");
-  await capture("kontoret_interactive_boot", "http://127.0.0.1:4173/");
+  await capture("floor0_garage_lobby_v2", "http://127.0.0.1:4173/?shot=floor0");
+  await capture("floor1_night_ferry_games_v2", "http://127.0.0.1:4173/?shot=floor1");
+  await capture("floor1_desk_closeup_v2", "http://127.0.0.1:4173/?shot=desk");
 } finally {
   await browser.close();
 }
