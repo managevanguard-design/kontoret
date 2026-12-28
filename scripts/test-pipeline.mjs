@@ -96,8 +96,6 @@ class H(http.server.BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.headers.get("X-Noegle") != "abc": return self.out({"ok": False, "fejl": "forkert noegle"})
         S.update(on=True, n=0)
-        game_dir = os.path.normpath(os.path.join(os.path.dirname(rep), "..", "..", "..", "hyperdome"))
-        (open(os.path.join(game_dir, "TRIN_8.md" if os.path.exists(os.path.join(game_dir, "TRIN_7.md")) else "TRIN_7.md"), "w").write("# Trin") if not os.path.exists(os.path.join(game_dir, "TRIN_7.md")) or not self.red() else None)  # the workshop writes the step file it finished
         json.dump({"punkter": {"RTP": {"g": "Matematik", "ok": True}, "Forside": {"g": "Upload", "ok": not self.red()}}}, open(rep, "w", encoding="utf-8"))
         self.out({"ok": True})
     def do_GET(self):
@@ -117,5 +115,27 @@ assert.equal((await press()).ok, true); await until("blokeret", () => nextStep(d
 assert.equal((await press()).ok, true); await until("trin 9 rettet", () => idle() && runs().at(-1).repair === true, 30000); assert.equal(runs().at(-1).repair, true); fs.writeFileSync(path.join(game, "TRIN_9.md"), "# Trin 9\n"); await settled(9); // step 9 is built once TRIN_9.md is there
 assert.equal(nextStep(desk()).finished, false); assert.equal(c.submitted(id).ok, true); await wait(200); assert.equal(nextStep(desk()).finished, true); assert.equal(desk().progress.pct, 100);
 c.stop(); await wait(800);
-assert.equal(await fetch("http://127.0.0.1:18793/tilstand").then(() => true, () => false), false, "værkstedet lukker sammen med Kontoret"); try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows can hold a folder a little longer */ }
+assert.equal(await fetch("http://127.0.0.1:18793/tilstand").then(() => true, () => false), false, "værkstedet lukker sammen med Kontoret");
+
+// The same game again, now as the owner has it: he presses four times, and Kontoret does everything in between by itself
+{
+  fs.rmSync(game, { recursive: true, force: true }); fs.rmSync(log); fs.writeFileSync(badFile, "Forside"); mode("auto"); process.env.FAKE_RED = badFile;
+  fs.writeFileSync(path.join(prod, "VAERKSTED/studie.json"), JSON.stringify({ spil: [{ id: "pf_020_hyperdome", navn: "Hyperdome", mappe: "../hyperdome", flueben: [] }] }));
+  const told = [], asked = []; c = new Control(path.join(dir, "ws2"), { ...cfg, autoAccept: true }, { ...host, emit: () => { asked.push(...Object.values(c?.detail(id)?.asks ?? {})); }, notify: (_t, b) => told.push(b) }); await c.start(); await until("login", () => c.state().claude.loggedIn);
+  const steps = () => runs().filter((r) => "auto" in r).map((r) => `${r.auto}${r.finish ? "f" : r.fix ? "r" : ""}`).join(" ");
+  assert.equal((await press()).ok, true); await settled(2); await wait(400); assert.equal(steps(), "1 2"); assert.equal(idle(), true); // stops at the maths
+  assert.equal((await press()).ok, true); await until("Grok", () => c.detail(id).tasks[0].runner === "grok" && nextStep(desk()).kind === "wait");
+  assert.equal(c.grokDone(c.detail(id).tasks[0].id).ok, true); await settled(3); await wait(400); assert.equal(idle(), true); // stops at the style
+  assert.match(fs.readFileSync(path.join(game, "TRIN_3.md"), "utf8"), /Grok meldte færdig/);
+  fs.writeFileSync(path.join(game, "spil.css"), ".knap { background: linear-gradient(red, blue); }\n");
+  assert.equal((await press()).ok, true); await until("helt til trin 9", () => { const n = nextStep(desk()); return n.step === 9 && n.kind === "approve"; }, 90000); await wait(400);
+  // 5 was ended too early and finished, 6 lost its connection and was tried again, 8 was red and repaired, 9 was blocked and repaired
+  assert.equal(steps(), "1 2 4 5 5f 6 6 8r 9 9"); assert.equal(idle(), true); assert.equal(nextStep(desk()).finished, false);
+  assert.ok(runs().some((r) => r.behavior === "deny")); assert.deepEqual(asked, []); // the refused command went back to Claude, and never to the owner
+  for (const n of [7, 8]) assert.match(fs.readFileSync(path.join(game, `TRIN_${n}.md`), "utf8"), /Værkstedet meldte færdig/);
+  assert.equal(told.at(-1), "Klar til, at du sender spillet ind");
+  c.stop(); await wait(800);
+  console.log("Selvkørende: fra idé til klar til indsendelse med fire tryk: bestået");
+}
+try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows can hold a folder a little longer */ }
 console.log("Pipelinen: alle ni trin fra start til indsendt: bestået"); process.exit(0);

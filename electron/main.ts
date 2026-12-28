@@ -31,6 +31,7 @@ function readConfig(root: string): AppConfig {
     driveSyncRoot: raw.driveSyncRoot ?? "",
     autoHandoffToClaude: raw.autoHandoffToClaude ?? false,
     autoAccept: raw.autoAccept ?? true,
+    pauseSteps: Array.isArray(raw.pauseSteps) ? raw.pauseSteps.map(Number) : [2, 3],
     projectWorkspaces: raw.projectWorkspaces ?? {},
     gamesRoot: raw.gamesRoot ?? "",
     usageDir: app.isPackaged && !process.env.KONTORET_WORKSPACE ? app.getPath("userData") : root,

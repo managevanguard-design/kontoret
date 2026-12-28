@@ -14,5 +14,6 @@
   "claudeBin": "",
   "claudeMaxTurns": 40,
   "autoHandoffToClaude": false,
-  "autoAccept": true
+  "autoAccept": true,
+  "pauseSteps": [2, 3]
 }

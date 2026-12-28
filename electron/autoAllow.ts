@@ -296,22 +296,54 @@ function expandPwd(cmd: string): string {
 
 const PY_BAD = /\b(os\.remove|os\.unlink|os\.rmdir|os\.removedirs|shutil\.rmtree|\.unlink\s*\(|\.rmdir\s*\(|rmSync|rmdirSync|unlinkSync|fs\.rm\b|subprocess|child_process|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|execSync|spawnSync|\bspawn\(|requests\b|urllib\d?\b|httpx\b|aiohttp\b|http\.client|ftplib|smtplib|xmlrpc|webbrowser|paramiko|boto3|websocket|fetch\(|axios|socket\b|urlopen|os\.environ|os\.getenv|dotenv|keyring|getpass|__import__|importlib|ctypes|cffi|pty\b|eval\s*\(|exec\s*\(|compile\s*\(|process\.env|send2trash)/i;
 
-/** Static safety check for inline Python/Node code (-c / -e / heredoc stdin): no network, no subprocess/exec, no deletes, no env/secrets, no out-of-project paths */
-function safeInlineCode(code: string, scope: AllowScope): boolean {
-  if (PY_BAD.test(code)) return false;
+/** Modules a short inline script may use. Everything else is asked about. */
+const PY_MODULES = new Set("json re math cmath statistics collections itertools functools operator random csv sys time datetime calendar pathlib os os.path io struct zipfile glob fnmatch textwrap string decimal fractions hashlib zlib gzip base64 binascii wave array typing dataclasses enum copy pprint bisect heapq colorsys unicodedata difflib html html.parser xml.etree xml.etree.ElementTree PIL numpy cv2 scipy soundfile pandas matplotlib matplotlib.pyplot ncnn onnxruntime skimage librosa numba".split(" "));
+const JS_MODULES = new Set(["fs", "path", "zlib", "util", "url", "assert", "crypto"]);
+/** Ways around a check that reads the text: other names for things, code built from text, and changes to files that are not plain writes */
+const TRICKS = /\b(getattr|setattr|delattr|globals|locals|vars|eval|exec|compile|breakpoint|__(?!name__|main__|version__|file__)\w+__|globalThis|Function|constructor|Reflect|sys\.modules|os\.(?!path\b|listdir\b|walk\b|scandir\b|stat\b|getcwd\b|sep\b|linesep\b|makedirs\b|mkdir\b|fspath\b|cpu_count\b)\w+)\b|\.\s*(unlink|rmdir|rename|home|expanduser|chmod|lchmod|symlink_to|hardlink_to|link_to|touch_to|rmtree|move|rm|cp|rmSync|unlinkSync|rmdirSync|renameSync|cpSync|copyFileSync|symlinkSync|linkSync|chmodSync|truncateSync|promises|getBuiltinModule|binding|dlopen|kill|env)\b|\.\s*replace\(\s*[^,()]*(\([^()]*\)[^,()]*)*\)|\bimport\s*\(/;
+/** Reads the inline code itself: only plain modules, no deleting or moving, no net, no other programs, and no written path outside the project */
+function safeInlineCode(code: string, scope: AllowScope, js = false): boolean {
+  if (PY_BAD.test(code) || TRICKS.test(code)) return false;
   if (SENSITIVE.test(code) || GUARDED.test(code)) return false;
   if (/system32|[\\/]windows[\\/]|\/etc\/|program files/i.test(code)) return false;
-  const writes = /\bopen\s*\([^)]*['"][wax+]|\.save\s*\(|\.write_text\s*\(|\.write_bytes\s*\(|shutil\.(copy|move)|os\.(rename|replace|makedirs|mkdir)/i.test(code);
+  if (js) {
+    if (/\brequire\b(?!\s*\(\s*["'](?:node:)?[\w./-]+["']\s*\))/.test(code) || /\bprocess\b(?!\.(argv|cwd\(\)|stdout|exit|version))/.test(code)) return false;
+    for (const m of code.matchAll(/(?:\brequire\s*\(\s*|\bfrom\s+|\bimport\s+)["'](?:node:)?([^"']+)["']/g)) if (!JS_MODULES.has(m[1]) && !(/^\./.test(m[1]) && insideProject(m[1], scope))) return false;
+  } else {
+    for (const m of code.matchAll(/\bimport\b/g)) { // every import must be one that is read in full here
+      const line = code.slice(Math.max(code.lastIndexOf("\n", m.index), code.lastIndexOf(";", m.index)) + 1).split(/[\n;]/)[0].trim();
+      const from = /^from\s+([\w.]+)\s+import\s+[\w\s,]+$/.exec(line), plain = /^import\s+([\w.\s,]+)$/.exec(line);
+      if (from) { if (!(PY_MODULES.has(from[1]) || PY_MODULES.has(from[1].split(".")[0]) && !["os", "sys"].includes(from[1].split(".")[0])) || ["os", "sys"].includes(from[1])) return false; }
+      else if (plain) { for (const x of plain[1].split(",")) { const w = x.trim().split(/\s+/); if (!PY_MODULES.has(w[0]) && !["PIL", "numpy", "scipy", "matplotlib", "skimage"].includes(w[0].split(".")[0])) return false; if (w.length > 1 && ["os", "sys", "pathlib"].includes(w[0])) return false; } }
+      else if (!/["'#]/.test(line)) return false; // a word in a text or a remark is no import
+    }
+  }
+  const writes = /\bopen\s*\([^)]*['"][wax+]|\.save\s*\(|\.write_text\s*\(|\.write_bytes\s*\(|makedirs|mkdir|writeFile|appendFile|extract/i.test(code);
+  for (const m of code.matchAll(/(["'`])((?:\\.|(?!\1).)*)\1/g)) if (GUARDED.test(m[2])) return false;
   for (const m of code.matchAll(/["'`]((?:~|[A-Za-z]:)?[\\/][^"'`]*|\.\.[^"'`]*)["'`]/g)) {
     const raw = m[1];
     if (raw.length <= 1) continue;
-    // Ignore short regex/format fragments like "\n" or "/" or "\\"
-    if (/^[\\/]+$/.test(raw) || /^\\[nrtbfav0dDsSwWbB]$/.test(raw)) continue;
+    if (/^[\\/]+$/.test(raw) || /^\\[nrtbfav0dDsSwWbB]$/.test(raw)) continue; // short pieces such as "\n" or "/"
     if (insideProject(raw, scope)) continue;
     if (!writes && readOnlyOutside(raw, scope) === "tree") continue;
     return false;
   }
   return true;
+}
+
+/** curl: only plain reading of Engine's public insights. Every word must be known. */
+function safeCurl(args: string[], scope: AllowScope): boolean {
+  let urls = 0;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (/^-[sSf]+$/.test(a) || ["--silent", "--show-error", "--fail", "--compressed"].includes(a)) continue;
+    if (["-m", "--max-time", "--connect-timeout", "--retry"].includes(a)) { if (!/^\d+$/.test(args[++i] ?? "")) return false; continue; }
+    if (["-w", "--write-out"].includes(a)) { if (/@|output/.test(args[++i] ?? "@")) return false; continue; }
+    if (["-o", "--output"].includes(a)) { const t = args[++i] ?? ""; if (!/^(\/dev\/null|nul)$/i.test(t) && (!/\.(json|txt|csv)$/i.test(t) || GUARDED.test(t) || !insideProject(t, scope))) return false; continue; }
+    if (!/^https:\/\/studio\.engine\.io\/api\/insights\/[A-Za-z0-9_./?=&%-]+$/.test(a) || /\.\.|%2e/i.test(a)) return false;
+    urls++;
+  }
+  return urls > 0;
 }
 
 /** A heredoc is text handed to the command. Dropped when it writes a file inside the project or feeds safe inline Python (- <<'EOF'); otherwise null (ask). */
@@ -425,7 +457,7 @@ function outsideLook(v: string, head: string, args: string[], scope: AllowScope)
   const kind = readOnlyOutside(v, scope);
   if (!kind) return false;
   if (scope.seen) scope.seen.outside = true;
-  if (kind === "downloads") return LIST_HEADS.has(head);
+  if (kind === "downloads" && !LIST_HEADS.has(head)) return false;
   if (kind === "tree") {
     // The workshop's key lies directly in NightFerry, so contents are read only from a named file or a folder below it
     const p = resolveToken(v, scope.cwd)!, local = envFolder("LOCALAPPDATA");
@@ -495,25 +527,11 @@ function safeSimple(s: string, scope: AllowScope): boolean {
     const t = args.findIndex((a) => /^-ItemType$/i.test(a));
     if (t >= 0 && !/^(directory|file)$/i.test(args[t + 1] ?? "")) return false;
   }
-  if (head === "curl") {
-    // Only read-only public Engine Insights API lookups (Step 1 market research); every other curl still asks!
-    const badFlag = args.some((a) => /^(-X|--request|-d|--data.*|-F|--form.*|-T|--upload-file|-K|--config|-u|--user|-H|--header|-b|--cookie|-c|--cookie-jar|--netrc.*|--oauth2-bearer|--json|--url-query)$/i.test(a));
-    if (badFlag) return false;
-    const urls = args.filter((a) => /^https?:\/\//i.test(a));
-    if (!urls.length) return false;
-    if (!urls.every((u) => /^https:\/\/studio\.engine\.io\/api\/insights\/[A-Za-z0-9_./?=&%-]+$/i.test(u) && !u.includes("..") && !u.includes("@"))) return false;
-    const outIdx = args.findIndex((a) => /^(-o|--output)$/i.test(a));
-    if (outIdx >= 0) {
-      const target = args[outIdx + 1] ?? "";
-      if (!target || GUARDED.test(target) || !insideProject(target, scope)) return false;
-    }
-    return true;
-  }
+  if (head === "curl") return safeCurl(args, scope);
   if (["python", "python3", "py", "node", "deno", "bun"].includes(head) && args.some((a) => /^(-c|-e|--eval|-p|--print|eval)$/.test(a))) {
     const idx = args.findIndex((a) => /^(-c|-e|--eval|-p|--print|eval)$/.test(a));
-    const code = args[idx + 1] ?? args.join(" ");
-    if (!safeInlineCode(code, scope)) return false;
-    return true;
+    if (!safeInlineCode(args[idx + 1] ?? "", scope, !head.startsWith("py"))) return false;
+    return args.every((a, n) => n === idx + 1 || !(looksLikePath(a) || /[\\/]/.test(a)) || insideProject(a, scope));
   }
   // What a loop hands over is not known here. It may be shown or looked at, but not decide where something is written or run.
   const loose = args.filter((a) => /\$_|PSITEM|PSSUB/.test(a));
@@ -653,8 +671,10 @@ function safeForeach(s: string, scope: AllowScope, vars?: Map<string, PsVar>): b
   const litList = /^(?:'[^'$%\`]*'|"[^"$%\`]*")(?:\s*,\s*(?:'[^'$%\`]*'|"[^"$%\`]*"))*$/.test(range);
   const rangeOk = litList || /^[\d\s.]+$/.test(range) || /^\$[A-Za-z_]\w*(\.(?:Count|Length))?$/.test(range) || /^\d+\.\.\(\s*\$[A-Za-z_]\w*\.(?:Count|Length)\s*-\s*\d+\s*\)$/.test(range) || safeSimple(range, scope);
   if (!rangeOk) return false;
-  const bodyRaw = litList ? m[3].replace(new RegExp("\\$" + loopVar + "(?![\\w])", "gi"), range.split(",")[0].trim().replace(/^["']|["']$/g, "")) : m[3];
-  const body = splitCommands(bodyRaw, "powershell");
+  const lits = litList ? range.match(/'[^']*'|"[^"]*"/g)!.map((x) => x.slice(1, -1)) : [null];
+  if (lits.length > 60) return false;
+  for (const lit of lits) { // every name in the list is checked, not only the first
+  const body = splitCommands(lit === null ? m[3] : m[3].replace(new RegExp("\\$" + loopVar + "(?![\\w])", "gi"), () => lit), "powershell");
   if (!body) return false;
   const localVars = new Map(vars ?? []);
   for (let b of body) {
@@ -666,6 +686,7 @@ function safeForeach(s: string, scope: AllowScope, vars?: Map<string, PsVar>): b
       if (!b) continue;
     }
     if (!safeForeachBody(b, scope)) return false;
+  }
   }
   return true;
 }
@@ -715,6 +736,7 @@ export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" |
   // In Bash a backtick runs a command, and stays blocked below.
   const plain = normalise(cmd, shell);
   if (plain === null) return false;
+  if (/\|\s*(\S*[\\/])?(python3?|py|node|deno|bun)(\.exe)?\s+(-\w+\s+)*-(\s|$)/i.test(plain) || /\|\s*(python3?|py|node|deno|bun)(\.exe)?\s*($|[;&|\n])/i.test(plain)) return false;
   cmd = plain;
   if (shell === "powershell") cmd = expandPwd(cmd);
   if (shell === "bash") {
@@ -728,14 +750,9 @@ export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" |
     // Safe Bash literal for-loop: for s in slug1 slug2 ...; do ...; done (e.g. Step 1 Engine Insights fetches)
     cmd = cmd.replace(/\bfor\s+([A-Za-z_]\w*)\s+in\s+([A-Za-z0-9_./:@\s-]+);\s*do\s+([\s\S]*?);\s*done\b/g, (m, v: string, list: string, body: string) => {
       const items = list.trim().split(/\s+/).filter(Boolean);
-      if (!items.length || items.some((x) => x.includes("..") || x.startsWith("/") || /[$%\`]/.test(x))) return m;
-      const sample = items[0];
-      let b = body.replace(new RegExp("\\b([A-Za-z_]\\w*)=\\$\\(\\s*echo\\s+\\$" + v + "\\s*\\|\\s*tr\\s+/\\s+_\\s*\\)(\\.[A-Za-z0-9_]+)?", "g"), (_m2, fv: string, ext: string | undefined) => {
-        const val = sample.replace(/\//g, "_") + (ext ?? "");
-        return `${fv}=${val}`;
-      });
-      b = b.replace(new RegExp("\\$(?:\\{" + v + "\\}|" + v + "(?![\\w]))", "g"), sample);
-      return b;
+      if (!items.length || items.length > 60 || items.some((x) => x.includes("..") || x.startsWith("/") || /[$%\`]/.test(x))) return m;
+      return items.map((it) => body.replace(new RegExp("\\b([A-Za-z_]\\w*)=\\$\\(\\s*echo\\s+\\$" + v + "\\s*\\|\\s*tr\\s+/\\s+_\\s*\\)(\\.[A-Za-z0-9_]+)?", "g"), (_m2, fv: string, ext: string | undefined) => `${fv}=${it.replace(/\//g, "_")}${ext ?? ""}`)
+        .replace(new RegExp("\\$(?:\\{" + v + "\\}|" + v + "(?![\\w]))", "g"), it)).join("; ");
     });
   }
   // Known user folders written as variables become their real paths, so they can be checked like any other path
@@ -751,6 +768,8 @@ export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" |
   }
   if (NEVER_AUTO.some((re) => re.test(cmd))) return false;
   if (/system32|[\\/]windows[\\/]|\/etc\/|program files/i.test(cmd)) return false;
+  // What comes from the net may be read, never run
+  if (/\bcurl\b/i.test(cmd) && (/\|(?!\s*(jq|head|tail|wc|grep|sort|uniq|cut|tr)\b)/i.test(cmd.replace(/"[^"]*"|'[^']*'/g, "''").replace(/\|\|/g, ";")) || />\s*["']?[^\s"'>&|]+\.(?!json\b|txt\b|csv\b)\w+/i.test(cmd))) return false;
   const cut = stripHeredocs(cmd, scope);
   if (cut === null) return false;
   cmd = cut;
@@ -784,6 +803,7 @@ export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" |
       // Bash local literal path variable assignment: P=/c/Users/.../produktion/...
       const ba = /^([A-Za-z_]\w*)=(?:"([^"$%\`]*)"|'([^'$%\`]*)'|([^\s"$%\`';|&]+))$/.exec(p.trim());
       if (ba) {
+        if (/^(PATH|PATHEXT|IFS|ENV|HOME|SHELL|TMP|TEMP|COMSPEC|LD_|DYLD_|PYTHON|NODE_|NPM_|BASH|GIT_|LC_|LOCALAPPDATA|APPDATA|USERPROFILE)/i.test(ba[1])) return false; // these change which program runs, and how
         const vname = ba[1], vval = ba[2] ?? ba[3] ?? ba[4] ?? "";
         if (GUARDED.test(vval) || (!insideProject(vval, at) && readOnlyOutside(vval, at) !== "tree")) return false;
         bashVars.set(vname, vval);

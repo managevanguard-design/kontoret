@@ -178,6 +178,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The game is in studie.json, or there would be no job. The open workshop has read an older list. */
 const unknownGame = (g: string): string => `Værkstedet er åbent, men kender ikke spillet endnu. Luk værkstedet, eller genstart Kontoret, så læser det listen igen. Spillet "${g}" skal stå med sin mappe i VAERKSTED\\studie.json.`;
+const redList = (p: { n: string; d: string }[]): string => `${p.length} punkter fejler\n${p.map((b) => `${b.n}: ${b.d}`).join("\n")}`;
 function runWorkshop(w: Workshop, h: JobHandlers): RunningJob {
   let stopped = false;
   void (async () => {
@@ -201,7 +202,12 @@ function runWorkshop(w: Workshop, h: JobHandlers): RunningJob {
       const r = await ask("POST", "/start", { spil: w.game, job: "alt" });
       // The workshop may already be busy with this very game. Then its work is followed, not refused.
       const own = r.ok === false && !r.fejl ? await ask("GET", "/tilstand").catch(() => null) : null;
-      if (r.ok === false && !(own?.job?.koerer && own.job.spil === w.game)) return h.onDone(/intet er ændret/.test(r.fejl ?? ""), r.fejl || "Værkstedet er optaget af et andet spil.");
+      if (r.ok === false && !(own?.job?.koerer && own.job.spil === w.game)) {
+        if (!/intet er ændret/.test(r.fejl ?? "")) return h.onDone(false, r.fejl || "Værkstedet er optaget af et andet spil.");
+        // Nothing to run again, but red points from the last run are still red
+        const s = await ask("GET", "/tilstand"), red = (s.spil?.find((x: { id: string }) => x.id === w.game)?.daarlige ?? []) as { n: string; d: string }[];
+        return h.onDone(!red.length, red.length ? redList(red) : r.fejl);
+      }
       for (let silent = 0; ;) {
         await wait(2500);
         // Heavy maths can keep the workshop from answering for a while. Only a long silence means it is gone.
@@ -215,7 +221,7 @@ function runWorkshop(w: Workshop, h: JobHandlers): RunningJob {
           continue;
         }
         const bad = (g?.daarlige ?? []) as { n: string; d: string }[];
-        return h.onDone(!j?.fejl && !bad.length, j?.fejl || (bad.length ? `${bad.length} punkter fejler\n${bad.map((b) => `${b.n}: ${b.d}`).join("\n")}` : g?.naeste?.titel ? `Alt er grønt. Næste: ${g.naeste.titel}` : "Alt er grønt."));
+        return h.onDone(!j?.fejl && !bad.length, j?.fejl || (bad.length ? redList(bad) : g?.naeste?.titel ? `Alt er grønt. Næste: ${g.naeste.titel}` : "Alt er grønt."));
       }
     } catch (e) { h.onDone(false, e instanceof Error ? e.message : "Værkstedet stoppede"); }
   })();

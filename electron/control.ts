@@ -5,10 +5,11 @@ import { ACTIVE_FLOORS, BRIDGES, DESKS, FLOORS, deskById, floorId, type DeskDef,
 import { SCHEMA, clamp, topLamp, type Approval, type Capacity, type UsageState, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type Progress, type RunnerView, type Task } from "../src/shared/types";
 import { ClaudeRun, LOGGED_OUT, findClaude, loggedIn, splitReply, type RunResult } from "./claudeRunner";
 import { inside, listDir, readJson, writeAtomic, writeJson } from "./files";
+import { nextStep, stepPrompt } from "../src/shared/gamestart";
 import { hasTrinFile, mathsGreen, progressFor } from "./progress";
 import { audit, writeAudit } from "./guardianAudit";
 import { jobsFor, openWorkshop, runJob, stopJobs, workshopIn, type RunningJob } from "./localJobs";
-import { CLAUDE_ONE_PASS, approvedIn, engineFor, isRepair, markedStep, orchestratePrompt, pipelineStep, withoutMark } from "../src/shared/pipelineOrchestrator";
+import { CLAUDE_ONE_PASS, approvedIn, engineFor, isRepair, markedStep, finishPrompt, jobFixPrompt, pipelineStep, withoutMark } from "../src/shared/pipelineOrchestrator";
 
 export interface ControlConfig {
   grokWebhookUrl: string;
@@ -19,6 +20,8 @@ export interface ControlConfig {
   autoHandoffToClaude: boolean;
   /** Auto-approve safe step gates (Steps 1, 3-8); ALWAYS pauses at Step 2 -> Step 3 and never auto-uploads at Step 9 */
   autoAccept?: boolean;
+  /** Steps that wait for the owner. Default 2 (the maths) and 3 (the style). Step 9 always waits. */
+  pauseSteps?: number[];
   projectWorkspaces: Record<string, string>;
   gamesRoot: string;
   /** Folder for usage-state.json */
@@ -31,7 +34,7 @@ export interface ControlHost {
   openUrl?: (url: string) => Promise<unknown>;
 }
 interface ExternalStatus { state?: string; summary?: string; updatedAt?: string; assets?: unknown; taskId?: string; lamp?: string; approval?: { required?: boolean; kind?: string; title?: string } }
-interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]>; loggedOut: boolean; /** Per desk: the last step the owner said yes to, and the last step that was built */ passed: Record<string, number>; built: Record<string, number> }
+interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]>; loggedOut: boolean; /** Per desk: the last step the owner said yes to, and the last step that was built */ passed: Record<string, number>; built: Record<string, number>; /** Per desk: how often Kontoret has tried by itself at this step */ auto: Record<string, { step: number; finish: number; fix: number; fail: number }> }
 
 const OPEN: Task["status"][] = ["queued", "running", "waiting_owner", "cooldown_hold", "ready_approval"];
 const KINDS: ApprovalKind[] = ["publish", "pricing", "external_message", "spend"];
@@ -41,7 +44,7 @@ const FILES = /\.(png|jpe?g|webp|glb|pdf|md|json|svg|gif|zip|webm|mp4|wav|ogg|m4
 const RETRY = 15 * 60_000;
 const now = () => new Date().toISOString();
 /** What a task is called on the cards: a pipeline step by its name, everything else by its first words */
-const titleOf = (prompt: string): string => { const n = markedStep(prompt); return n ? clamp(isRepair(prompt) ? "Retter Stormwatch-fejl" : `Trin ${n} · ${pipelineStep(n).name}`) : clamp(prompt); };
+const titleOf = (prompt: string): string => { const n = markedStep(prompt); return n ? clamp(isRepair(prompt) ? (n === 9 ? "Retter Stormwatch-fejl" : `Trin ${n} · retter røde punkter`) : `Trin ${n} · ${pipelineStep(n).name}`) : clamp(prompt); };
 const sleepUntil = (iso: string | null) => (iso ? Date.parse(iso) + 30_000 : Date.now() + RETRY);
 
 /** The only writer of kontoret-state.json and tasks.json. Knows nothing about Electron, so it can be tested alone. */
@@ -51,7 +54,7 @@ export class Control {
   private runs = new Map<string, ClaudeRun>();
   private ext = new Map<string, ExternalStatus>();
   private broken = new Set<string>();
-  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null, tries: 0, dropped: {}, loggedOut: false, passed: {}, built: {} };
+  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null, tries: 0, dropped: {}, loggedOut: false, passed: {}, built: {}, auto: {} };
   private grok: { capacity: Capacity; note: string; at: string } = { capacity: "green", note: "", at: "" };
   private lastUsage = "";
   private jobs = new Map<string, RunningJob>();
@@ -119,10 +122,11 @@ export class Control {
 
   /* ---------- what the window asks for ---------- */
 
-  create(deskId: string, prompt: string, runners: Runner[], more: { urgent?: boolean; hold?: boolean; job?: string; pipeline?: boolean } = {}): { ok: boolean; taskIds: string[]; error?: string } {
+  create(deskId: string, prompt: string, runners: Runner[], more: { urgent?: boolean; hold?: boolean; job?: string; pipeline?: boolean; auto?: boolean } = {}): { ok: boolean; taskIds: string[]; error?: string } {
     const desk = deskById(deskId);
     let list = [...new Set(runners)].filter((r) => BRIDGES.includes(r)).slice(0, 2), text = prompt.trim().slice(0, 16000);
     if (!desk || desk.kind !== "project" || !list.length) return { ok: false, taskIds: [], error: "Ukendt bord" };
+    if (!more.auto && markedStep(text)) delete this.memory.auto[deskId]; // the owner pressed: the tries start over
     // Pipeline steps from "Start produktion" / "Aktuel status": the orchestrator picks the helper and enforces the standards
     const step = more.pipeline ? markedStep(text) : null;
     if (step && desk.floor === 1) {
@@ -130,9 +134,9 @@ export class Control {
       this.look();
       const p = this.progress.get(deskId), yes = approvedIn(text);
       if (yes) { this.memory.passed[deskId] = Math.max(yes, this.memory.passed[deskId] ?? 0); this.remember(); this.look(); }
-      else if (p?.waits && p.step === step && !isRepair(text)) { this.save(); return { ok: false, taskIds: [], error: `Trin ${step} er lavet og venter på dit ja` }; }
+      else if (p?.waits && p.step === step && !isRepair(text) && !more.auto) { this.save(); return { ok: false, taskIds: [], error: `Trin ${step} er lavet og venter på dit ja` }; }
       this.placeInProduktion(desk);
-      const want = engineFor(step, desk);
+      const want = isRepair(text) ? "claude" : engineFor(step, desk);
       if (want === "local_pc") {
         const job = jobsFor(this.workspace(desk)).find((j) => j.id === pipelineStep(step).localJob);
         // Heavy checks run in the local workshop when the game is on its board; otherwise Claude does the step
@@ -205,7 +209,8 @@ export class Control {
     const t = this.find(taskId);
     if (!t || t.runner !== "grok" || !OPEN.includes(t.status)) return { ok: false };
     fs.rmSync(path.join(this.grokDir, "outbox", `${t.id}.json`), { force: true });
-    this.stepBuilt(t); this.patch(t, { status: "done", unseen: false, holdReason: null, summary: "Leveret" });
+    this.noteStep(t, "Peter har bekræftet, at Groks pakke er leveret."); this.stepBuilt(t); this.patch(t, { status: "done", unseen: false, holdReason: null, summary: "Leveret" });
+    this.autopilot(t, "ok");
     return { ok: true };
   }
   /** The whole message for Grok, for pasting when the webhook is not there */
@@ -223,30 +228,63 @@ export class Control {
     return inside(path.join(this.root, "departments"), dir) ? null : dir;
   }
 
+  /** Grok and the workshop do not write the step file themselves, so Kontoret notes what they reported. A file written by somebody else is left alone. */
+  private noteStep(t: Task, text: string): void {
+    const s = markedStep(t.prompt), dir = this.gameDir(t.deskId), mark = "<!-- skrevet af Kontoret -->";
+    if (!s || !dir || isRepair(t.prompt)) return;
+    const file = path.join(dir, `TRIN_${s}.md`);
+    if (hasTrinFile(dir, s) && !(fs.existsSync(file) && fs.readFileSync(file, "utf8").startsWith(mark))) return;
+    try { writeAtomic(file, `${mark}\n# Trin ${s}: ${pipelineStep(s).name}\n\n${t.runner === "grok" ? "Grok" : "Værkstedet"} meldte færdig ${now()}.\n\n${text.trim().slice(0, 6000)}\n\nIkke bevist her: det, kun et menneske kan prøve, som telefon, lyd og licens.\n`); } catch { /* not writable: the step stays open */ }
+  }
+
+  private pauses(step: number): boolean { return step >= 9 || (this.cfg.pauseSteps ?? [2, 3]).includes(step); }
+  private tries(deskId: string, step: number): { step: number; finish: number; fix: number; fail: number } {
+    const a = this.memory.auto[deskId];
+    return a?.step === step ? a : (this.memory.auto[deskId] = { step, finish: 0, fix: 0, fail: 0 });
+  }
+
+  /** After a pipeline step has ended: finish what is missing, repair what is red, or press the one button again.
+   *  It stops at the owner's own gates (pauseSteps), before anything is sent in, after an answer from the owner, and after a few tries. */
+  private autopilot(t: Task, how: "ok" | "turns" | "failed", text = ""): void {
+    const s = markedStep(t.prompt), desk = deskById(t.deskId);
+    if (this.cfg.autoAccept === false || !s || desk?.floor !== 1) return;
+    const go = () => {
+      if (this.closing || t.status === "cancelled" || t.status === "ready_approval") return;
+      if (this.tasks.some((x) => x.deskId === desk.id && OPEN.includes(x.status) && markedStep(x.prompt) !== null)) return;
+      this.look();
+      const a = this.tries(desk.id, s), start = (prompt: string) => { this.remember(); this.create(desk.id, prompt, ["claude"], { pipeline: true, auto: true }); };
+      const stop = (m: string) => { this.remember(); this.host.notify(desk.title, m); };
+      if (how === "failed") {
+        if (t.runner === "local_pc") return /punkter fejler/.test(text) && a.fix++ < 2 ? start(jobFixPrompt(desk.project, s, text)) : stop(`Trin ${s} stoppede. Se kortet på bordet`);
+        return start(t.prompt);
+      }
+      if (!isRepair(t.prompt)) {
+        if (how === "turns" || !hasTrinFile(this.gameDir(desk.id), s)) {
+          if (how === "ok" && t.needs) return stop("Claude kan ikke komme videre uden dit svar");
+          return t.runner === "claude" && a.finish++ < 2 ? start(finishPrompt(desk.project, s)) : stop(`Trin ${s} blev ikke færdigt. Se kortet på bordet`);
+        }
+        if (this.pauses(s) || /^Peter svarer om trin \d/.test(withoutMark(t.prompt))) return stop(s < 9 ? `Trin ${s} er klar til dit ja` : "Klar til, at du sender spillet ind");
+        this.memory.passed[desk.id] = Math.max(s, this.memory.passed[desk.id] ?? 0);
+      } else if (how === "turns" && a.finish++ < 2) return start(t.prompt);
+      for (let i = 0; i < 9; i++) {
+        this.look();
+        const n = nextStep({ ...desk, progress: this.progress.get(desk.id) ?? null, activeTaskIds: [], state: "idle" } as unknown as DeskView);
+        if (n.kind === "approve") { if (this.pauses(n.step)) return stop(`Trin ${n.step} er klar til dit ja`); this.memory.passed[desk.id] = n.step; continue; }
+        if (n.kind !== "run") return this.remember();
+        if (n.blocked && this.tries(desk.id, 9).fix++ >= 2) return stop("Stormwatch-fejlene kunne ikke rettes helt. Se kortet på bordet");
+        return start(stepPrompt(desk.project, n));
+      }
+    };
+    if (how === "failed" && t.runner !== "local_pc") { if (this.tries(desk.id, s).fail++ < 1) setTimeout(go, process.env.KONTORET_TEST ? 200 : 30_000).unref(); } // a lost connection is often back in half a minute
+    else setImmediate(go);
+  }
+
   private stepBuilt(t: Task): void {
     const s = markedStep(t.prompt);
     // A finished answer is not a built step: only TRIN_<n>.md in the game's folder makes step n built
     const built = Boolean(s) && hasTrinFile(this.gameDir(t.deskId), s!);
     if (s && built && !isRepair(t.prompt)) { this.memory.built[t.deskId] = Math.max(s, this.memory.built[t.deskId] ?? 0); this.remember(); }
     this.look();
-    // Auto-accept between steps: run straight through except Step 2 -> Step 3 (owner review) and Step 9 (never auto-upload).
-    // Never from a step whose TRIN_<n>.md is missing: the desk stays on step n so it can be finished.
-    // Never after "Send svar": a round that Peter sent back with his own answer stops at the gate again, even when TRIN_<n>.md is there
-    const answered = /^Peter svarer om trin \d/.test(withoutMark(t.prompt));
-    if (this.cfg.autoAccept !== false && s && built && !answered && s !== 2 && s < 9 && !isRepair(t.prompt)) {
-      const desk = deskById(t.deskId);
-      if (desk?.floor === 1) {
-        this.memory.passed[t.deskId] = Math.max(s, this.memory.passed[t.deskId] ?? 0);
-        this.remember();
-        this.look();
-        setImmediate(() => {
-          if (this.closing) return;
-          if (this.tasks.some((x) => x.deskId === t.deskId && OPEN.includes(x.status) && markedStep(x.prompt) !== null)) return;
-          const next = s + 1;
-          this.create(t.deskId, orchestratePrompt(desk.project, next, "approve"), [engineFor(next, desk)], { pipeline: true });
-        });
-      }
-    }
   }
 
   async openWorkshop(deskId: string): Promise<{ ok: boolean; error?: string }> {
@@ -368,7 +406,7 @@ export class Control {
         const ap = this.approval(s.approval), finished = s.state === "waiting" || s.state === "idle" || s.state === "done";
         this.patch(t, { summary: clamp(s.summary || t.summary), ...(finished ? { status: ap.required ? "ready_approval" : "done", approval: ap, unseen: true } : { status: "running" }) });
         if (finished) {
-          if (!ap.required) this.stepBuilt(t);
+          if (!ap.required) { this.noteStep(t, `${t.summary}\n\nFiler:\n${assets.map((x) => "- " + path.basename(x)).join("\n")}`); this.stepBuilt(t); this.autopilot(t, "ok"); }
           this.host.notify(deskById(deskId)!.title, t.summary);
           if (this.cfg.autoHandoffToClaude && t.resultFiles.length && live) this.handoff(deskId);
         }
@@ -453,7 +491,8 @@ export class Control {
         // Step 7 is the maths. Other red points in the same report belong to step 8.
         const step = markedStep(t.prompt), maths = !ok && step === 7 && mathsGreen(desk, this.gameRoots(), Date.parse(t.updatedAt) - 6 * 3_600_000) && /punkter fejler/.test(text);
         if (maths) { ok = true; text = `Matematikken er grøn. ${text}`; t.reply = text.slice(-6000); }
-        if (ok) this.stepBuilt(t); else this.look();
+        if (ok) { this.noteStep(t, text); this.stepBuilt(t); } else this.look();
+        this.autopilot(t, ok ? "ok" : "failed", text);
         this.patch(t, { status: ok ? "done" : "failed", unseen: true, summary: ok ? clamp(text.split("\n")[0].length < 60 && t.job === "vaerksted" ? text.split("\n")[0] : "Færdig uden fejl") : clamp(t.job === "vaerksted" ? text.split("\n")[0] : "Der var fejl") });
         this.host.notify(desk.title, t.summary);
       },
@@ -543,7 +582,7 @@ export class Control {
     let run: ClaudeRun;
     try { run = new ClaudeRun({
       bin: this.bin!, cwd, prompt: gone.length ? `${t.prompt}\n\n(Lav ikke disse. De er flyttet eller slettet: ${gone.map((x) => `"${x}"`).join(", ")})` : t.prompt, sessionId: this.memory.sessions[t.deskId] ?? null, maxTurns: markedStep(t.prompt) ? Math.max(200, this.cfg.claudeMaxTurns) : this.cfg.claudeMaxTurns, // a whole step is far more than one message
-      allow: always, addDirs: this.gameRoots().filter((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" && fs.existsSync(path.dirname(r))).map((r) => path.dirname(r)), roots: this.gameRoots().flatMap((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" ? [r, path.dirname(r)] : [r]), dataDir: path.join(this.root, "claude-bridge", t.deskId),
+      allow: always, addDirs: this.gameRoots().filter((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" && fs.existsSync(path.dirname(r))).map((r) => path.dirname(r)), roots: this.gameRoots().flatMap((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" ? [r, path.dirname(r)] : [r]), dataDir: path.join(this.root, "claude-bridge", t.deskId), guide: this.cfg.autoAccept !== false && markedStep(t.prompt) !== null,
     }, {
       onSession: (id) => { t.sessionId = id; },
       onText: (x) => { t.reply = x.slice(0, 6000); this.patch(t, { summary: clamp(x) }); },
@@ -578,12 +617,12 @@ export class Control {
       this.memory.cooldownSince ??= now(); this.memory.resetsAt = r.resetsAt; this.memory.retryAt = r.resetsAt ? sleepUntil(r.resetsAt) : Date.now() + Math.min(20, 2 ** this.memory.tries++) * RETRY; // unknown: 15 min, 30, 60 … 5 hours
       for (const q of this.tasks) if (q.runner === "claude" && (q === t || q.status === "queued")) Object.assign(q, { status: "cooldown_hold", holdReason: "cooldown", summary: titleOf(q.prompt), reply: undefined, updatedAt: now() });
       this.host.notify("Claude holder pause", "Køen bliver liggende og fortsætter selv.");
-    } else if (r.outOfTurns) this.patch(t, { status: "done", unseen: true, summary: markedStep(t.prompt) ? "Nåede ikke det hele. Kør trinnet videre" : "Nåede ikke det hele. Skriv: fortsæt" });
-    else if (!r.ok) { t.reply = r.text.slice(0, 2000); this.patch(t, { status: "failed", summary: clamp(r.text || "Fejlede"), unseen: true }); }
+    } else if (r.outOfTurns) this.patch(t, { status: "done", unseen: true, summary: markedStep(t.prompt) ? "Nåede ikke det hele. Kør trinnet videre" : "Nåede ikke det hele. Skriv: fortsæt" }), this.autopilot(t, "turns");
+    else if (!r.ok) { t.reply = r.text.slice(0, 2000); this.patch(t, { status: "failed", summary: clamp(r.text || "Fejlede"), unseen: true }); if (!r.stopped) this.autopilot(t, "failed"); }
     else {
       const s = splitReply(r.text), ap = s.approval ? this.approval({ required: true, ...s.approval }) : this.approval();
       t.reply = s.text.slice(0, 6000); t.needs = s.needs.slice(0, 800) || undefined;
-      if (!s.needs && !ap.required) this.stepBuilt(t);
+      if (!ap.required) { this.stepBuilt(t); this.autopilot(t, "ok"); }
       this.patch(t, { status: ap.required ? "ready_approval" : "done", approval: ap, unseen: true, summary: clamp(s.needs || s.summary || s.text) });
       this.host.notify(desk.title, t.summary);
     }

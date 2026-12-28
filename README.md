@@ -104,3 +104,12 @@ Et script, Claude selv har skrevet i projektet, kan køre uden at spørge.
 - Trin 3: beskeden til Grok kan kopieres, og "Grok har leveret" lukker trinnet, hvis Grok ikke selv skriver `status.json`.
 - Trin 7 er grønt, når matematikpunkterne i værkstedets rapport er grønne. Resten hører til trin 8.
 - Prøver: `npm test` (styringslaget og alle ni trin) og `node scripts/test-app.mjs [sti til Kontoret.exe]` (de rigtige knapper). `.github/workflows/windows.yml` kører begge på Windows ved hvert push og bygger den bærbare app.
+
+## v0.4.12: pipelinen kører selv
+
+- Du trykker "Start produktion". Derefter kører Kontoret selv trin for trin og stopper kun ved trin 2 (matematik), trin 3 (stil) og trin 9 (indsendelse). Ændr det med `pauseSteps` i `kontoret.config.json`, eller slå det helt fra med `"autoAccept": false`.
+- Slutter Claude, før `TRIN_n.md` er skrevet, gør Kontoret trinnet færdigt (højst to gange). Ryger forbindelsen, prøves der én gang til.
+- Finder værkstedet røde punkter, retter Claude dem, og værkstedet kører igen (højst to gange). Det samme gælder Stormwatch-fejl før trin 9.
+- En kommando, Kontoret ikke godkender, går først tilbage til Claude, som finder en anden vej. Du spørges kun, hvis Claude sender præcis den samme igen.
+- Værkstedet og Grok skriver ikke altid selv `TRIN_n.md`. Så noterer Kontoret det, de meldte.
+- Efter "Send svar" venter trinnet altid på dig.

@@ -1,4 +1,4 @@
-# Runs the tests on real Windows. Started by a push to claude/kontrollag, never on a schedule. The portable app is built only when the run is started by hand.
+# Runs the tests on real Windows. Started by a push to claude/kontrollag, never on a schedule. The portable app is built only when the run is started by hand or the commit message says [exe].
 name: Windows
 on:
   workflow_dispatch:
@@ -22,14 +22,14 @@ jobs:
       - run: node scripts/test-app.mjs
       # The program Peter gets: built, started and used here before it is sent
       - run: npx electron-builder --win portable --x64 --publish never
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[exe]')
       - run: node scripts/test-app.mjs release/win-unpacked/Kontoret.exe
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[exe]')
       - shell: pwsh
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[exe]')
         run: node scripts/test-app.mjs (Get-ChildItem release/Kontoret-*-portable.exe).FullName
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[exe]')
         with:
           name: Kontoret-portable
           path: release/Kontoret-*-portable.exe

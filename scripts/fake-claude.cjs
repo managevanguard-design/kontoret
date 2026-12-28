@@ -14,9 +14,17 @@ rl.on("line", (l) => {
     if (mode() === "fail") return end("Noget gik galt", { is_error: true, subtype: "error" });
     if (mode() === "turns") return say({ type: "result", subtype: "error_max_turns", is_error: true, result: "" }), rl.close();
     if (mode() === "questions") return say({ type: "control_request", request_id: "q1", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input: { questions: [{ question: "Farve?", options: [{ label: "Rød" }, { label: "Blå" }] }, { question: "Navn?", options: [{ label: "Hyperdome" }, { label: "Dome" }] }] } } });
+    if (mode() === "auto") {
+      const nth = fs.readFileSync(process.env.FAKE_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.auto === step).length;
+      log({ auto: step, finish: /Gør trin \d færdigt/.test(prompt), fix: /Ret de røde punkter/.test(prompt) });
+      if (/Ret de røde punkter/.test(prompt)) { fs.writeFileSync(process.env.FAKE_RED, ""); return end("Rettet."); }
+      if (step === 4) return say({ type: "control_request", request_id: "w1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "wget https://example.com/x" } } });
+      if (step === 5 && nth === 0) return end("Venter på 4x-skarpheden."); // ends its answer too early
+      if (step === 6 && nth === 0) return end("Forbindelsen røg", { is_error: true, subtype: "error" });
+    }
     return build();
   }
-  if (m.type === "control_response") { log({ answers: m.response.response.updatedInput?.answers }); build(); }
+  if (m.type === "control_response") { log({ answers: m.response.response.updatedInput?.answers, behavior: m.response.response.behavior }); build(); }
 });
 function build() {
   if (/Ret Stormwatch/.test(prompt)) fs.writeFileSync("spil.css", ".knap { background: url(btn.png); }\n");

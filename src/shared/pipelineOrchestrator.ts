@@ -26,10 +26,17 @@ export const markedStep = (prompt: string): number | null => {
 /** The step the owner said yes to in this text, or 0 */
 export const approvedIn = (prompt: string): number => Number(/^Peter har godkendt trin (\d) i /m.exec(withoutMark(prompt))?.[1] ?? 0);
 /** Repairs before step 9. They are not step 9 itself. */
-export const isRepair = (prompt: string): boolean => /^Ret Stormwatch-fejlene i /.test(withoutMark(prompt));
+export const isRepair = (prompt: string): boolean => /^Ret (Stormwatch-fejlene|de røde punkter) i /.test(withoutMark(prompt));
 /** The owner's answer or wish about a step, sent back to the one who made it */
 export const replyPrompt = (project: string, step: number, text: string): string =>
   [pipelineMark(step), `Peter svarer om trin ${step}: ${pipelineStep(step).name} i ${project}:`, "", text.trim(), "", `Ret det, svaret kræver, og opdatér TRIN_${step}.md. Gå ikke videre til næste trin. Stop igen ved porten, og sig kort, hvad Peter skal se.`].join("\n");
+
+/** The workshop found red points: Claude repairs them, and Kontoret runs the workshop again */
+export const jobFixPrompt = (project: string, step: number, report: string): string =>
+  [pipelineMark(step), `Ret de røde punkter i ${project}, som værkstedet fandt i trin ${step}: ${pipelineStep(step).name}.`, "", "Værkstedets rapport:", report.trim().slice(0, 5000), "", "Find årsagen, og ret kun det, der er rødt, i én samlet omgang. Slå aldrig en kontrol fra, og ændr aldrig en grænse for at få grønt. Ændr ikke priser. Kør ikke hele værkstedet selv: Kontoret kører kontrollen igen bagefter.", "", CLAUDE_ONE_PASS].join("\n");
+/** The helper stopped before the step was done */
+export const finishPrompt = (project: string, step: number): string =>
+  [pipelineMark(step), `Gør trin ${step} færdigt i ${project}: ${pipelineStep(step).name}.`, "", "Sidste omgang sluttede, før trinnet var færdigt. Se først, hvad der allerede ligger i spillets mappe, og lav kun det, der mangler.", "Afslut ikke svaret, mens noget kører i baggrunden. Vent i forgrunden, til det er færdigt.", "", `Port for trin ${step}:`, ...pipelineStep(step).gates.map((g) => "- " + g), "", `Skriv TRIN_${step}.md til sidst, og kun når alt er bygget. Skriv ærligt, hvad der ikke er bevist. Upload, indsend, betal eller acceptér aldrig vilkår.`, "", CLAUDE_ONE_PASS].join("\n");
 
 export interface PipelineStep {
   step: number;

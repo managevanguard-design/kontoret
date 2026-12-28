@@ -10,7 +10,7 @@ import { fakeBin } from "./fake-bin.mjs";
 const win = process.platform === "win32", dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret app ø-")), fake = path.resolve("scripts/fake-claude.cjs"), bin = fakeBin(dir, "claude", fake);
 const ws = path.join(dir, "ws"), prod = path.join(dir, "pf-studio", "produktion"), log = path.join(dir, "log.txt");
 fs.mkdirSync(ws); fs.mkdirSync(path.join(prod, "VAERKSTED"), { recursive: true }); fs.writeFileSync(path.join(prod, "VAERKSTED/studie.json"), '{"spil":[]}');
-fs.writeFileSync(path.join(ws, "kontoret.config.json"), JSON.stringify({ gamesRoot: prod, claudeBin: bin }));
+fs.writeFileSync(path.join(ws, "kontoret.config.json"), JSON.stringify({ gamesRoot: prod, claudeBin: bin, autoAccept: false }));
 const exe = process.argv[2] ? path.resolve(process.argv[2]) : createRequire(import.meta.url)("electron"), port = 9345;
 const args = [...(process.argv[2] ? [] : ["."]), `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "bruger")}`, "--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"];
 const app = spawn(exe, args, { env: { ...process.env, KONTORET_TEST: "1", KONTORET_WORKSPACE: ws, FAKE_LOG: log, FAKE_MODE: path.join(dir, "mode"), LOCALAPPDATA: dir }, stdio: "inherit" });
