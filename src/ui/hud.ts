@@ -1,11 +1,11 @@
 import type { JukeboxPlayer } from "../audio/jukebox";
 import { FLOORS, deskById, type Runner } from "../shared/registry";
 import { heavyForGrok, jobFor, route } from "../shared/router";
-import { STEPS, type Ask, type Capacity, type DeskDetail, type DeskView, type Finding, type KontoretState, type Lamp, type Progress, type Task } from "../shared/types";
+import { STEPS, type Ask, type Capacity, type DeskDetail, type DeskView, type Finding, type KontoretState, type Lamp, type LiveProgress, type Progress, type Task } from "../shared/types";
 import type { KontoretNative } from "../vite-env";
 import { assetUrl } from "../engine/assets";
 import { currentStep, replyPrompt } from "../shared/pipelineOrchestrator";
-import { engineFor, isGame, markGameStarted, neverStarted, nextStep, stepPrompt, stormwatchStatus } from "../shared/gamestart";
+import { engineFor, isGame, localFallbackFor, markGameStarted, neverStarted, nextStep, stepPrompt, stormwatchStatus } from "../shared/gamestart";
 
 type Pill = Runner | "both";
 const WHO: Record<Runner, string> = { claude: "Claude", grok: "Grok", local_pc: "Lokal PC" };
@@ -37,10 +37,21 @@ function link(s: KontoretState, r: Runner): [text: string, colour: "g-green" | "
   if (c.cooldown) return [c.resetsAt ? `Pause til ${new Date(c.resetsAt).toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" })}` : "Pause", "g-yellow"];
   return [c.runningTaskIds.length ? "Arbejder" : "Klar", "g-green"];
 }
-function progressBar(p: Progress): HTMLElement {
+function progressBar(p: Progress, compact = false): HTMLElement {
   const bar = el("div", "steps", ...STEPS.map((name, i) => { const s = el("i", p.done.includes(i + 1) ? "done" : i + 1 === p.step ? "now" : ""); s.title = `${i + 1}. ${name}`; return s; }));
   bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-valuenow", String(p.pct)); bar.setAttribute("aria-label", "Spillets fremdrift");
-  return el("div", "progress", el("div", "between", el("span", "", `Trin ${p.step} af 9 · ${p.name}`), el("b", "", `${p.pct} %`)), bar, (p.waits || p.note) && el("p", "sub", p.waits ? "Venter på dit ja" : p.note));
+  return el("div", "progress", compact ? bar : el("div", "between", el("span", "", `Trin ${p.step} af 9 · ${p.name}`), el("b", "", `${p.pct} %`)), compact ? null : bar, (p.waits || p.note) && el("p", "sub", p.waits ? "Venter på dit ja" : p.note));
+}
+function elapsedLabel(startedAt: string, now = Date.now()): string {
+  const s = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 1000));
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+function liveBar(live: LiveProgress): HTMLElement {
+  const pct = Math.max(0, Math.min(100, live.pct ?? 8)), fill = el("i", live.indeterminate ? "pulse" : "");
+  fill.style.width = pct + "%";
+  const track = el("div", "livebar", fill); track.setAttribute("role", "progressbar"); track.setAttribute("aria-valuenow", String(live.pct ?? 0)); track.setAttribute("aria-label", live.label);
+  const quietMs = Date.now() - Date.parse(live.lastActivityAt), quiet = quietMs > 120_000 ? el("span", "quiet", `Stille i ${Math.max(1, Math.floor(quietMs / 60_000))}m`) : null;
+  return el("div", "live", el("div", "between", el("span", "", live.label), el("b", "", elapsedLabel(live.startedAt))), track, quiet);
 }
 
 export interface HudHandlers { onDesk: (deskId: string) => void; onFloor: (floor: 0 | 1) => void; onAudit: () => Promise<Finding[]>; onClose: () => void }
@@ -50,7 +61,7 @@ export class Hud {
   private kind: "desk" | "overview" | "juke" | "lift" | "board" | null = null;
   private shotAt = 0; private statusOpen = false; private coreNote = "";
   private deskId = ""; private pill: Pill = "claude"; private chosen = false; private urgent = false; private asking: string | null = null; private tab: "desks" | "queue" = "desks"; private draft = new Map<string, string>(); private opened = new Set<string>();
-  private state: KontoretState | null = null; private findings: Finding[] | null = null; private drawn = 0; private down = false; private floor = 0;
+  private state: KontoretState | null = null; private findings: Finding[] | null = null; private drawn = 0; private down = false; private floor = 0; private liveTick = 0;
 
   constructor(readonly root: HTMLElement, private h: HudHandlers, private jukebox: JukeboxPlayer) {
     const api = window.kontoret;
@@ -77,9 +88,13 @@ export class Hud {
     if (this.kind === "desk") void this.drawDesk(); else if (this.kind === "overview") this.drawOverview(); else if (this.kind === "board") this.drawBoard();
   }
 
-  close(): void { if (!this.kind) return; this.kind = null; this.panel.classList.add("hidden"); this.panel.replaceChildren(); this.h.onClose(); }
+  close(): void { if (!this.kind) return; this.kind = null; this.panel.classList.add("hidden"); this.panel.replaceChildren(); if (this.liveTick) { clearInterval(this.liveTick); this.liveTick = 0; } this.h.onClose(); }
   private show(kind: typeof this.kind): void { this.kind = kind; this.panel.classList.remove("hidden"); this.setHint(""); }
   private head(title: string, ...more: (Node | string | null)[]): HTMLElement { return el("header", "", el("h2", "", title), ...more.filter((m): m is Node | string => Boolean(m)), btn("Luk", () => this.close(), "quiet")); }
+  private deskHead(d: DeskView): HTMLElement {
+    const n = isGame(d) ? nextStep(d) : null;
+    return this.head(d.title, n ? el("span", "steppill", `Trin ${n.step} af 9 · ${n.name}`) : null, dot(d.lamp));
+  }
   /** Redraws without taking the cursor out of the text field */
   private fill(...kids: Node[]): void {
     const a = document.activeElement as HTMLTextAreaElement | null, typing = a?.tagName === "TEXTAREA" && this.panel.contains(a), nth = typing ? [...this.panel.querySelectorAll("textarea")].indexOf(a!) : 0, at = typing ? [a!.selectionStart, a!.selectionEnd] : null, top = this.panel.scrollTop;
@@ -91,7 +106,11 @@ export class Hud {
   showDesk(deskId: string): void {
     const d = deskById(deskId); if (!d) return;
     if (d.kind !== "project") return this.showOverview();
-    this.deskId = deskId; this.statusOpen = false; this.coreNote = ""; this.chosen = this.urgent = false; this.asking = null; this.pill = route(this.draft.get(deskId) ?? "", d.defaultRunner ?? "claude", this.state?.usage?.grokCapacity ?? "green").runner; this.opened.clear(); this.show("desk"); void this.drawDesk(true);
+    this.deskId = deskId; this.statusOpen = false; this.coreNote = ""; this.chosen = this.urgent = false; this.asking = null; this.pill = route(this.draft.get(deskId) ?? "", d.defaultRunner ?? "claude", this.state?.usage?.grokCapacity ?? "green").runner; this.opened.clear(); this.show("desk"); this.armLive(); void this.drawDesk(true);
+  }
+  private armLive(): void {
+    if (this.liveTick) return;
+    this.liveTick = window.setInterval(() => { if (this.kind === "desk" && !this.down && this.state?.desks[this.deskId]?.live) void this.drawDesk(); }, 1000);
   }
 
   private async drawDesk(focus = false): Promise<void> {
@@ -135,6 +154,7 @@ export class Hud {
     const setup = [this.pill === "claude" || this.pill === "both" ? this.setup() : null, this.pill === "grok" || this.pill === "both" ? this.grokSetup() : null].filter((x): x is HTMLElement => x !== null);
     this.fill(this.head(d.title, el("span", `badge ${d.lamp}`, dot(d.lamp), d.badge)),
       ...(p ? [progressBar(p)] : d.active ? [el("p", "sub", "Spilmappen er ikke på pc'en endnu.")] : []),
+      ...(d.live ? [liveBar(d.live)] : []),
       ...live.map((t) => this.task(t, more, api)), ...(last ? [this.task(last, more, api)] : []),
       pills, ...setup, quick, input, why, error, ...(red ? [red] : []), ...(hurry ? [hurry] : []),
       row(sendB, more.grokFiles.length > 0 && btn("Til Claude", () => api.handoff(id))));
@@ -148,7 +168,7 @@ export class Hud {
 
   private grokSetup(): HTMLElement | null {
     const api = window.kontoret; if (!api || !this.state || this.state.grok.connected) return null;
-    return el("div", "note", this.state.grok.missing === "secret" ? "Grok mangler sin nøgle. Adressen er udfyldt, men miljøvariablen ROUTINE_WEBHOOK_SECRET er ikke sat på pc'en. Sæt den, og genstart Kontoret. Til da bliver opgaver lagt i en mappe." : "Grok er ikke koblet til. Opgaver bliver lagt i en mappe, til du har udfyldt grokWebhookUrl i kontoret.config.json.", row(btn("Åbn indstillinger", () => api.openConfig(), "main"), btn("Tjek igen", () => api.reloadConfig())));
+    return el("div", "note", this.state.grok.missing === "secret" ? "Grok mangler sin nøgle. Adressen er udfyldt, men miljøvariablen ROUTINE_WEBHOOK_SECRET er ikke sat på pc'en. Sæt den, og tryk Tjek igen. Til da bliver opgaver lagt i en mappe." : "Grok er ikke koblet til. Opgaver bliver lagt i en mappe, til du har udfyldt grokWebhookUrl i kontoret.config.json.", row(btn("Åbn indstillinger", () => api.openConfig(), "main"), btn("Tjek igen", () => api.reloadConfig())));
   }
 
   private task(t: Task, more: DeskDetail, api: KontoretNative): HTMLElement {
@@ -185,8 +205,9 @@ export class Hud {
   private drawCore(d: DeskView, more: DeskDetail, api: KontoretNative, id: string): void {
     const fresh = neverStarted(d), error = el("p", "error");
     const card = el("div", "note coreloop");
+    if (d.progress) card.append(progressBar(d.progress, true));
     if (fresh) {
-      card.append(el("b", "", "Klar til produktion"), el("p", "sub", "Spillet har ikke været i produktion endnu. Tryk på knappen, så bliver alt sat op, og første trin starter af sig selv."));
+      card.append(el("p", "sub", "Klar til produktion. Ét tryk sætter mappen op og starter første trin."));
       const start = btn("Start produktion", async () => {
         if (this.coreNote === "busy") return;
         this.coreNote = "busy"; start.disabled = true;
@@ -201,7 +222,8 @@ export class Hud {
       card.append(start);
     } else {
       const n = nextStep(d);
-      card.append(el("b", "", n.finished ? "Klar til upload" : "I produktion"), el("p", "sub", n.phase));
+      if (d.live) card.append(liveBar(d.live));
+      else card.append(el("p", "sub", n.finished ? "Klar til upload" : n.phase));
       if (this.coreNote && this.coreNote !== "busy") card.append(el("p", "sub coreok", this.coreNote));
       if (!this.statusOpen) card.append(btn("Aktuel status", () => { this.statusOpen = true; this.coreNote = ""; void this.drawDesk(); }, "main core"));
       else card.append(this.nextStepBox(d, more, api, id, error));
@@ -210,13 +232,14 @@ export class Hud {
     // The helper for this step may be missing: say so here, not after the click
     const need = engineFor(nextStep(d).run, d), missing = need === "grok" ? this.grokSetup() : this.setup();
     if (missing) card.append(missing);
-    this.fill(this.head(d.title), card, this.advanced(d, more, api, id));
+    this.fill(this.deskHead(d), card, this.advanced(d, more, api, id));
   }
 
   /** What really happened to a task that was just sent */
   private sent(r: Runner): string {
     const s = this.state;
     if (r === "claude" && s && (!s.claude.installed || s.claude.loggedIn === false)) return "Trinnet venter, til Claude er klar.";
+    if (r === "local_pc") return "Kører lokalt (uden AI).";
     if (r === "claude" && s?.claude.cooldown) return "Trinnet ligger i kø, til Claude er tilbage.";
     if (r === "grok" && s?.usage.grokCapacity === "red") return "Trinnet ligger i kø, for Grok er på rød.";
     if (r === "grok" && s && !s.grok.connected) return "Trinnet er lagt i mappen til Grok.";
@@ -278,11 +301,10 @@ export class Hud {
       box.append(row(btn("Kopiér beskeden til Grok", () => api.grokCopy(grok.id).then((r) => { if (r.ok) error.textContent = "Kopieret. Sæt den ind hos Grok."; })), btn("Grok har leveret", () => api.grokDone(grok.id).then(() => void this.drawDesk()), "quiet")));
     }
     if (n.kind === "approve" && more.game) box.append(btn("Spil det først", () => api.play(id)));
-    if (n.stormwatch.length) {
-      // Stormwatch pre-flight: the flagged files, shown before the single action
-      box.append(el("p", n.blocked ? "error" : "sub", n.blocked ? "Stormwatch-kontrollen blokerer trin 9 (Indsendelse):" : `Stormwatch-kontrollen har fundet ${n.stormwatch.length} fejl, som skal rettes før trin 9:`));
+    if (n.stormwatch.length && n.blocked) {
+      box.append(el("p", "error", "Stormwatch-kontrollen blokerer trin 9 (Indsendelse):"));
       box.append(el("ul", "stormwatch", ...stormwatchStatus(n).map((t) => el("li", "sub", t))));
-    } else if (d.progress?.stormwatch?.clean && d.progress.stormwatch.scannedFiles) box.append(el("p", "sub", "Stormwatch-kontrollen af spillets filer er grøn."));
+    }
     if (failed && !n.finished && n.kind !== "wait" && n.kind !== "approve" && n.kind !== "missing") {
       box.append(el("p", "sub", "Sidste forsøg gik ikke igennem."));
       box.append(btn("Prøv igen", async () => {
@@ -314,15 +336,26 @@ export class Hud {
       }, "main core");
       box.append(go);
     }
+    const fb = localFallbackFor(d, more, this.state);
+    if (fb.note) box.append(el("p", "sub", fb.note));
+    if (fb.job) {
+      box.append(btn("Fortsæt lokalt · " + fb.job.label, async () => {
+        const r = await api.createTask({ deskId: id, prompt: fb.job!.label, runners: ["local_pc"], job: fb.job!.id });
+        told(r, "Kører lokalt (uden AI).");
+      }, n.action ? "" : "main core"));
+    }
     return box;
   }
 
   /** Custom messages and helper choice, collapsed so the default card stays the one-button loop */
   private advanced(d: DeskView, more: DeskDetail, api: KontoretNative, id: string): HTMLElement {
-    const det = el("details", "advanced"), sum = el("summary", "", "Avanceret");
+    const det = el("details", "advanced"), sum = el("summary", "", "Detaljer");
     det.append(sum); det.open = this.opened.has("advanced:" + id);
     det.ontoggle = () => { if (det.open === this.opened.has("advanced:" + id)) return; if (det.open) this.opened.add("advanced:" + id); else this.opened.delete("advanced:" + id); void this.drawDesk(); };
     if (!det.open) return det;
+    const n = nextStep(d);
+    if (n.stormwatch.length && !n.blocked) det.append(el("p", "sub", `Stormwatch har fundet ${n.stormwatch.length} fejl før trin 9:`), el("ul", "stormwatch", ...stormwatchStatus(n).map((t) => el("li", "sub", t))));
+    else if (d.progress?.stormwatch?.clean && d.progress.stormwatch.scannedFiles) det.append(el("p", "sub", "Stormwatch-kontrollen af spillets filer er grøn."));
     const input = el("textarea"); input.placeholder = "Skriv en besked til " + d.title; input.rows = 2; input.maxLength = 4000; input.value = this.draft.get(id) ?? "";
     input.setAttribute("aria-label", "Besked"); input.oninput = () => this.draft.set(id, input.value);
     const who = el("select"); who.setAttribute("aria-label", "Hvem skal gøre det");

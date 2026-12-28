@@ -2,17 +2,18 @@ import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
 import { box, mesh } from "../engine/geometry";
 import { deskById } from "../shared/registry";
-import type { DeskDetail, DeskView, KontoretState, Task } from "../shared/types";
+import { localFallbackFor } from "../shared/gamestart";
+import type { DeskDetail, DeskView, KontoretState, LiveProgress, Task } from "../shared/types";
 import type { SystemStats } from "../vite-env";
 
-const FONT = '"Segoe UI", system-ui, sans-serif';
+const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", system-ui, sans-serif';
 const CW = 1536, CH = 864;
 /** Display size in metres, 16:9 like the canvas */
 export const SCREEN_W = 3.4, SCREEN_H = (SCREEN_W * 9) / 16;
 const FLOOR1 = ["nf_hyperdome", "nf_redline", "nf_malecon", "nf_stormwatch", "nf_grok_visuals", "nf_paused"];
 
 type Tone = "work" | "queue" | "wait" | "ok" | "off" | "bad";
-const TONE: Record<Tone, string> = { work: "#ffb86b", queue: "#f2c94c", wait: "#ffe0b2", ok: "#8fc98a", bad: "#ef6a50", off: "#8a8074" };
+const TONE: Record<Tone, string> = { work: "#64b5ff", queue: "#ff9f0a", wait: "#f5f5f7", ok: "#32d74b", bad: "#ff453a", off: "#8e8e93" };
 
 export interface StudioData {
   state: KontoretState | null;
@@ -29,8 +30,13 @@ const tasksOf = (d: StudioData, runner: Task["runner"]) => Object.values(d.detai
 const OPEN = new Set(["queued", "running", "waiting_owner", "cooldown_hold", "ready_approval"]);
 
 interface Line { text: string; tone?: Tone }
-interface Card { kicker: string; status: string; tone: Tone; lines: Line[]; meter?: { label: string; pct: number }[] }
-interface GameChip { title: string; label: string; tone: Tone; step: string }
+interface LiveRow { title: string; label: string; pct: number; indeterminate?: boolean; elapsed: string; quiet: string }
+interface Card { kicker: string; status: string; tone: Tone; lines: Line[]; meter?: { label: string; pct: number; quota?: boolean }[]; lives?: LiveRow[] }
+interface GameChip { title: string; label: string; tone: Tone; step: string; live?: LiveRow | null }
+
+const elapsedOf = (iso: string) => { const s = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000)); return `${Math.floor(s / 60)}m ${s % 60}s`; };
+const quietOf = (iso: string) => { const ms = Date.now() - Date.parse(iso); return ms > 120_000 ? `Stille i ${Math.max(1, Math.floor(ms / 60_000))}m` : ""; };
+const liveRow = (title: string, live: LiveProgress): LiveRow => ({ title, label: live.label, pct: live.pct ?? 8, indeterminate: live.indeterminate, elapsed: elapsedOf(live.startedAt), quiet: quietOf(live.lastActivityAt) });
 export interface StudioModel { claude: Card; grok: Card; pc: Card; games: GameChip[]; stamp: string }
 
 function claudeCard(d: StudioData): Card {
@@ -49,19 +55,37 @@ function claudeCard(d: StudioData): Card {
   else if (c.runningTaskIds.length || running.length) { status = "Arbejder"; tone = "work"; }
   else if (c.loggedIn === null) { status = "Tjekker login"; tone = "queue"; }
 
+  const cap = Math.max(1, c.maxConcurrent ?? 2), busy = Math.max(c.runningTaskIds.length, running.length);
+  if (busy && tone === "work") status = "Arbejder (" + busy + "/" + cap + ")";
+  const u = s.usage.claude ?? { status: "ready" as const, cooldownUntil: null, runsToday: 0, lastError: null };
+  const meter: { label: string; pct: number; quota?: boolean }[] = [];
+  const resetAt = (iso?: string | null) => (iso && !Number.isNaN(Date.parse(iso)) ? " · nulstiller kl. " + clock(iso) : "");
+  if (u.fiveHourPct != null) meter.push({ label: "5t kvote · " + Math.round(u.fiveHourPct) + " %" + resetAt(u.fiveHourResetsAt), pct: u.fiveHourPct, quota: true });
+  if (u.sevenDayPct != null) meter.push({ label: "7d kvote · " + Math.round(u.sevenDayPct) + " %" + resetAt(u.sevenDayResetsAt), pct: u.sevenDayPct, quota: true });
   const lines: Line[] = [];
-  if (running.length) for (const r of running.slice(0, 2)) lines.push({ text: r.title + ": " + (r.runners.claude.summary || r.summary || "arbejder"), tone: "work" });
+  const lives: LiveRow[] = [];
+  const tok = (n: number) => (n >= 1_000_000 ? (n / 1_000_000).toLocaleString("da-DK", { maximumFractionDigits: 1 }) + "M" : n >= 1000 ? Math.round(n / 1000) + "k" : String(n));
+  if ((u.costTodayUsd ?? 0) > 0 || (u.tokensToday ?? 0) > 0 || (u.tokens5h ?? 0) > 0) {
+    lines.push({ text: "Forbrug i dag: $" + (u.costTodayUsd ?? 0).toLocaleString("da-DK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " · " + tok(u.tokensToday ?? 0) + " tok (5t: " + tok(u.tokens5h ?? 0) + ")" + (u.activeModel ? " · " + u.activeModel : "") });
+  } else if (u.activeModel) lines.push({ text: "Model: " + u.activeModel });
+  if (u.limitStatus === "allowed_warning" || (u.fiveHourPct ?? 0) >= 85 || (u.sevenDayPct ?? 0) >= 85) {
+    lines.push({ text: "Næsten opbrugt · nedskaleret til 1 kørsel ad gangen", tone: (u.fiveHourPct ?? 0) >= 85 || (u.sevenDayPct ?? 0) >= 85 ? "bad" : "queue" });
+  }
+  if (running.length) for (const r of running.slice(0, cap)) {
+    lines.push({ text: r.title + ": " + (r.live?.label || r.runners.claude.summary || r.summary || "arbejder"), tone: "work" });
+    if (r.live) lives.push(liveRow(r.title, r.live));
+  }
   else lines.push({ text: status === "Pause" ? "Holder pause, arbejdet venter i køen" : "Ingen opgave kører lige nu" });
   const qn = Math.max(c.queued, queuedIds.length);
   lines.push({ text: qn ? "I kø (" + qn + "): " + (queuedIds.map(title).join(", ") || "venter på tur") : "Køen er tom", tone: qn ? "queue" : undefined });
-  const slot = c.runningTaskIds.length ? "1/1" : "0/1";
+  const slot = busy + "/" + cap;
   const reset = c.cooldown ? clock(c.resetsAt ?? s.usage.claude.cooldownUntil) : "";
   lines.push({ text: "Plads " + slot + " i brug" + (c.cooldown ? " · pause" + (reset ? " til " + reset : "") : " · ingen pause") });
   const login = !c.installed ? "ikke installeret" : c.loggedIn === false ? "logget ud" : c.loggedIn === null ? "tjekkes" : "logget ind";
   const all = tasksOf(d, "claude"), done = all.filter((t) => t.status === "done").length, open = all.filter((t) => OPEN.has(t.status)).length;
   lines.push({ text: "Login: " + login + " · " + (s.usage.claude?.runsToday ?? 0) + " kørsler i dag" });
   lines.push({ text: all.length ? "Opgaver: " + done + " færdige · " + open + " åbne" : "Åbne Claude-opgaver: " + (c.queued + c.runningTaskIds.length) });
-  return { kicker: "Claude Code", status, tone, lines };
+  return { kicker: "Claude Code", status, tone, lines, meter, lives };
 }
 
 function grokCard(d: StudioData): Card {
@@ -73,7 +97,11 @@ function grokCard(d: StudioData): Card {
   const lines: Line[] = [];
   lines.push({ text: g.connected ? (g.webhookConfigured ? "Forbundet via webhook" : "Forbundet via Drive") : g.missing === "secret" ? "Mangler nøgle til webhook" : "Mangler webhook-adresse" });
   const active = desks.filter((x) => x.runners?.grok && x.runners.grok.state !== "idle");
-  if (active.length) for (const a of active.slice(0, 3)) lines.push({ text: a.title + " · " + a.runners.grok.badge + (a.runners.grok.summary ? ": " + a.runners.grok.summary : ""), tone: a.runners.grok.state === "working" ? "work" : "queue" });
+  const lives: LiveRow[] = [];
+  if (active.length) for (const a of active.slice(0, 3)) {
+    lines.push({ text: a.title + " · " + (a.live?.kind === "grok" ? a.live.label : a.runners.grok.badge) + (a.runners.grok.summary && a.live?.kind !== "grok" ? ": " + a.runners.grok.summary : ""), tone: a.runners.grok.state === "working" ? "work" : "queue" });
+    if (a.live?.kind === "grok") lives.push(liveRow(a.title, a.live));
+  }
   else lines.push({ text: g.activeTasks ? g.activeTasks + " Grok-opgave" + (g.activeTasks > 1 ? "r" : "") + " i gang" : "Ingen aktive Grok-opgaver" });
   const held = (s.usage.queue ?? []).filter((q) => q.runner === "grok");
   if (held.length) lines.push({ text: "Venter: " + [...new Set(held.map((q) => title(q.deskId)))].join(", "), tone: "queue" });
@@ -81,7 +109,7 @@ function grokCard(d: StudioData): Card {
   lines.push({ text: "Kapacitet: " + cap + ((s.usage.grokNote ?? "") ? " · " + (s.usage.grokNote ?? "") : ""), tone: (s.usage.grokCapacity ?? "green") === "red" ? "bad" : (s.usage.grokCapacity ?? "green") === "yellow" ? "queue" : "ok" });
   const all = tasksOf(d, "grok");
   if (all.length) lines.push({ text: "Opgaver: " + all.filter((t) => t.status === "done").length + " færdige · " + all.filter((t) => OPEN.has(t.status)).length + " åbne" });
-  return { kicker: "Grok Bridge", status, tone, lines };
+  return { kicker: "Grok Bridge", status, tone, lines, lives };
 }
 
 function pcCard(d: StudioData): Card {
@@ -96,11 +124,13 @@ function pcCard(d: StudioData): Card {
   if (sys && !sys.gpu) lines.push({ text: "GPU: ikke tilgængelig" });
   const desks = Object.values(s?.desks ?? {});
   const shop = desks.filter((x) => x.runners?.local_pc && x.runners.local_pc.state !== "idle");
+  const lives: LiveRow[] = [];
   if (shop.length) {
     for (const w of shop.slice(0, 2)) {
       const p = w.progress, r = w.runners.local_pc;
-      lines.push({ text: "Værksted: " + w.title + " · " + r.badge, tone: r.state === "working" ? "work" : "queue" });
-      if (r.summary) lines.push({ text: r.summary });
+      lines.push({ text: "Værksted: " + w.title + " · " + (w.live?.kind === "workshop" ? w.live.label : r.badge), tone: r.state === "working" ? "work" : "queue" });
+      if (w.live?.kind === "workshop") lives.push(liveRow(w.title, w.live));
+      else if (r.summary) lines.push({ text: r.summary });
       if (p) lines.push({ text: "Trin " + p.step + " af 9 · " + p.name + " · " + p.done.length + " af 9 porte (" + p.pct + " %)" + (p.waits ? " · venter på dit ja" : "") });
     }
   } else {
@@ -108,11 +138,22 @@ function pcCard(d: StudioData): Card {
     const busy = desks.filter((x) => x.floor === 1 && x.progress && x.state === "working");
     for (const b of busy.slice(0, 1)) lines.push({ text: b.title + " er i gang · trin " + b.progress!.step + " af 9 · " + b.progress!.name });
   }
+  const u = s?.usage?.claude, aiDown = Boolean(s && (s.claude.cooldown || (u?.fiveHourPct ?? 0) >= 85 || (u?.sevenDayPct ?? 0) >= 85 || u?.limitStatus === "allowed_warning" || s.usage.grokCapacity === "red"));
+  if (aiDown && s) {
+    const ready = desks.filter((x) => x.floor === 1 && x.kind === "project").flatMap((desk) => {
+      const det = d.details[desk.id] ?? { jobs: [], workshop: false, tasks: [], asks: {}, grokFiles: [], game: false };
+      const fb = localFallbackFor(desk, det, s);
+      const step = desk.progress?.step;
+      if (fb.note || fb.job || step === 7 || step === 8 || det.jobs.length || det.workshop) return [desk.title + (step ? " (Trin " + step + ")" : "")];
+      return [];
+    });
+    lines.push({ text: ready.length ? "Kan fortsætte lokalt nu: " + ready.join(", ") : "Klar til lokale jobs uden AI", tone: "work" });
+  }
   const load = sys ? Math.max(sys.cpuPct, sys.ramPct, sys.gpu?.pct ?? 0) : 0;
   const working = shop.some((w) => w.runners.local_pc.state === "working");
   const status = sys && load >= 85 ? "Høj belastning" : working || (sys && load >= 40) ? "Arbejder" : shop.length ? "Venter" : sys ? "Rolig" : "Lokal PC";
   const tone: Tone = sys && load >= 85 ? "bad" : working || (sys && load >= 40) ? "work" : shop.length ? "queue" : sys ? "ok" : "off";
-  return { kicker: "Lokal PC & Værksted", status, tone, lines, meter };
+  return { kicker: "Lokal PC & Værksted", status, tone, lines, meter, lives };
 }
 
 function gameChip(d: DeskView, s: KontoretState): GameChip {
@@ -124,7 +165,7 @@ function gameChip(d: DeskView, s: KontoretState): GameChip {
   else if (d.badge === "Venter dig") { label = "Venter dig"; tone = "queue"; }
   else if (badges.includes("Fejlede")) { label = "Fejlede"; tone = "bad"; }
   const p = d.progress;
-  return { title: d.title, label, tone, step: p ? "Trin " + p.step + "/9 · " + p.pct + " %" : d.active ? "" : "Ikke startet" };
+  return { title: d.title, label, tone, step: p ? "Trin " + p.step + "/9 · " + p.pct + " %" : d.active ? "" : "Ikke startet", live: d.live ? liveRow(d.title, d.live) : null };
 }
 
 export function studioModel(d: StudioData): StudioModel {
@@ -170,8 +211,18 @@ function drawCard(x: CanvasRenderingContext2D, c: Card, l: number, t: number, w:
     y += 38;
     roundRect(x, l + 30, y, w - 60, 14, 7); x.fillStyle = "#2a2621"; x.fill();
     const p = Math.max(0, Math.min(100, m.pct));
-    if (p > 0) { roundRect(x, l + 30, y, Math.max(14, ((w - 60) * p) / 100), 14, 7); x.fillStyle = p >= 85 ? TONE.bad : p >= 60 ? TONE.queue : TONE.work; x.fill(); }
+    if (p > 0) { roundRect(x, l + 30, y, Math.max(14, ((w - 60) * p) / 100), 14, 7); x.fillStyle = m.quota ? (p >= 85 ? TONE.bad : p >= 70 ? TONE.queue : TONE.ok) : p >= 85 ? TONE.bad : p >= 60 ? TONE.queue : TONE.work; x.fill(); }
     y += 34;
+  }
+  for (const live of c.lives ?? []) {
+    if (y > t + h - 52) break;
+    x.fillStyle = "#e8e0d4"; x.font = "600 22px " + FONT; x.fillText(fit(x, live.title + " · " + live.label + " · " + live.elapsed, w - 60), l + 30, y);
+    y += 28;
+    roundRect(x, l + 30, y, w - 60, 12, 6); x.fillStyle = "#2a2621"; x.fill();
+    const p = Math.max(0, Math.min(100, live.pct));
+    if (p > 0) { roundRect(x, l + 30, y, Math.max(12, ((w - 60) * p) / 100), 12, 6); x.fillStyle = TONE.work; x.fill(); }
+    y += 22;
+    if (live.quiet) { x.fillStyle = TONE.queue; x.font = "500 20px " + FONT; x.fillText(live.quiet, l + 30, y); y += 24; }
   }
   for (const line of c.lines) {
     if (y > t + h - 36) break;
@@ -208,7 +259,14 @@ export function drawStudio(canvas: HTMLCanvasElement, m: StudioModel): void {
     x.fillStyle = TONE[g.tone]; roundRect(x, l, t, 6, ch, 3); x.fill();
     x.fillStyle = "#f1e8da"; x.font = "600 28px " + FONT; x.fillText(fit(x, g.title, cw - 36), l + 22, t + 14);
     x.fillStyle = TONE[g.tone]; x.font = "600 24px " + FONT; x.fillText(fit(x, g.label, cw - 36), l + 22, t + 56);
-    x.fillStyle = "#8f8578"; x.font = "400 21px " + FONT; x.fillText(fit(x, g.step, cw - 36), l + 22, t + 94);
+    if (g.live) {
+      x.fillStyle = "#cfc4b4"; x.font = "400 18px " + FONT; x.fillText(fit(x, g.live.label + " · " + g.live.elapsed, cw - 36), l + 22, t + 88);
+      roundRect(x, l + 22, t + 116, cw - 40, 10, 5); x.fillStyle = "#2a2621"; x.fill();
+      const p = Math.max(0, Math.min(100, g.live.pct));
+      if (p > 0) { roundRect(x, l + 22, t + 116, Math.max(10, ((cw - 40) * p) / 100), 10, 5); x.fillStyle = TONE.work; x.fill(); }
+    } else {
+      x.fillStyle = "#8f8578"; x.font = "400 21px " + FONT; x.fillText(fit(x, g.step, cw - 36), l + 22, t + 94);
+    }
   });
   if (!m.games.length) { x.fillStyle = "#8f8578"; x.font = "400 26px " + FONT; x.fillText("Venter på spillenes status", 48, sy + 60); }
 }
@@ -261,15 +319,27 @@ export class StudioOverlay {
       const b = el("article", "studio-block");
       b.append(el("div", "studio-kicker", c.kicker), el("div", "studio-status tone-" + c.tone, c.status));
       for (const mt of c.meter ?? []) {
-        const wrap = el("div", "studio-meter"), bar = el("div", "studio-bar"), fill = el("i", mt.pct >= 85 ? "bad" : mt.pct >= 60 ? "mid" : "");
+        const wrap = el("div", "studio-meter"), bar = el("div", "studio-bar"), fill = el("i", mt.quota ? (mt.pct >= 85 ? "bad" : mt.pct >= 70 ? "mid" : "ok") : mt.pct >= 85 ? "bad" : mt.pct >= 60 ? "mid" : "");
         fill.style.width = Math.max(0, Math.min(100, mt.pct)) + "%"; bar.append(fill); wrap.append(el("span", "", mt.label), bar); b.append(wrap);
+      }
+      for (const live of c.lives ?? []) {
+        const wrap = el("div", "studio-meter studio-live"), bar = el("div", "studio-bar"), fill = el("i", live.indeterminate ? "pulse" : "");
+        fill.style.width = Math.max(0, Math.min(100, live.pct)) + "%"; bar.append(fill);
+        wrap.append(el("span", "", live.title + " · " + live.label + " · " + live.elapsed), bar);
+        if (live.quiet) wrap.append(el("small", "studio-quiet", live.quiet));
+        b.append(wrap);
       }
       for (const l of c.lines) b.append(el("p", l.tone ? "tone-" + l.tone : "", l.text));
       return b;
     };
     const strip = el("div", "studio-games");
-    for (const g of m.games) { const chip = el("div", "studio-game"); chip.style.borderLeftColor = TONE[g.tone]; chip.append(el("b", "", g.title), el("span", "tone-" + g.tone, g.label), el("small", "", g.step)); strip.append(chip); }
-    const games = el("article", "studio-block studio-wide"); games.append(el("div", "studio-kicker", "Spil · belastning"), strip);
+    for (const g of m.games) {
+      const chip = el("div", "studio-game");
+      chip.append(el("b", "", g.title), el("small", "", g.step), el("span", "tone-" + g.tone, g.label));
+      if (g.live) { const bar = el("div", "studio-bar"), fill = el("i", g.live.indeterminate ? "pulse" : ""); fill.style.width = Math.max(0, Math.min(100, g.live.pct)) + "%"; bar.append(fill); chip.append(bar); }
+      strip.append(chip);
+    }
+    const games = el("article", "studio-block studio-wide"); games.append(el("div", "studio-kicker", "Spil"), strip);
     this.body.replaceChildren(card(m.claude), card(m.grok), card(m.pc), games);
   }
 }

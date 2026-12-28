@@ -1,6 +1,6 @@
 import { deskById } from "./registry";
-import { STEPS, type DeskView, type Progress, type StormwatchFinding } from "./types";
-import { PIPELINE, atSubmission, currentStep, orchestratePrompt, pipelineStep, stormwatchFixPrompt, stormwatchGate, stormwatchLines } from "./pipelineOrchestrator";
+import { STEPS, type DeskDetail, type DeskView, type KontoretState, type LocalJob, type Progress, type StormwatchFinding } from "./types";
+import { PIPELINE, atSubmission, currentStep, engineFor, orchestratePrompt, pipelineStep, stormwatchFixPrompt, stormwatchGate, stormwatchLines } from "./pipelineOrchestrator";
 
 export { PIPELINE, orchestratePrompt, engineFor } from "./pipelineOrchestrator";
 
@@ -113,6 +113,22 @@ export function stormwatchStatus(n: NextStep): string[] {
 export function stepPrompt(project: string, n: NextStep, start = false): string {
   if (n.blocked) return stormwatchFixPrompt(project, n.stormwatch);
   return orchestratePrompt(project, n.run, n.kind === "approve" ? "approve" : start || n.step === 1 ? "start" : "continue");
+}
+
+/** True when the helper for this step cannot work right now */
+export function aiUnavailable(state: KontoretState | null | undefined, runner: "claude" | "grok" | "local_pc"): boolean {
+  if (!state || runner === "local_pc") return false;
+  if (runner === "claude") return Boolean(state.claude.cooldown || state.claude.loggedIn === false || !state.claude.installed);
+  return state.usage?.grokCapacity === "red";
+}
+
+/** Local continuation when Claude/Grok cannot take the next step. Empty while AI is available, except the local-only note on steps 7-8. */
+export function localFallbackFor(desk: DeskView, detail: Pick<DeskDetail, "jobs" | "workshop">, state: KontoretState | null): { note: string | null; job: LocalJob | null } {
+  const n = nextStep(desk), engine = engineFor(n.run, desk);
+  if ((n.run === 7 || n.run === 8) && detail.workshop) return { note: "Kører lokalt (uden AI)", job: null };
+  if (n.kind !== "run" || !aiUnavailable(state, engine)) return { note: null, job: null };
+  const job = detail.jobs.find((j) => j.id === "vaerksted") ?? detail.jobs.find((j) => /test/.test(j.id)) ?? detail.jobs[0] ?? (detail.workshop ? { id: "vaerksted", label: "Kør det hele" } : null);
+  return job ? { note: "AI er ikke tilgængelig. Du kan fortsætte lokalt.", job } : { note: null, job: null };
 }
 
 /** What is already in place before step 1, judged from the real desk state */

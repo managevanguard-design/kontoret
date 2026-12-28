@@ -6,6 +6,10 @@ import type { Ask } from "../src/shared/types";
 import { writeAtomic, writeJson } from "./files";
 import { killTree } from "./localJobs";
 import { autoAllow } from "./autoAllow";
+import { claudeAction } from "./liveProgress";
+import { parseRateLimitEvent, parseResultUsage, resetsAtIso, type ClaudeStreamUsage } from "./claudeUsage";
+
+export type { ClaudeStreamUsage } from "./claudeUsage";
 
 export { autoAllow, safeShellCommand, insideProject, projectRoots } from "./autoAllow";
 
@@ -39,12 +43,15 @@ export interface RunResult {
   lostSession: boolean;
   outOfTurns: boolean;
 }
+export interface RunProgress { turn: number; maxTurns: number; action: string }
 export interface RunHandlers {
   onSession: (id: string) => void;
   onText: (text: string) => void;
   onAsk: (ask: Ask) => void;
   onAskGone: () => void;
   onDone: (r: RunResult) => void;
+  onProgress?: (p: RunProgress) => void;
+  onUsage?: (u: ClaudeStreamUsage) => void;
 }
 
 export const RULES = `Du er medarbejder på Peters kontor og arbejder i projektets egen mappe, som du deler med Grok og Peters pc.
@@ -153,6 +160,8 @@ export class ClaudeRun {
   readonly allowed: string[] = [];
   /** What has been sent back once already */
   private guided = new Set<string>();
+  private turn = 0;
+  private action = "Arbejder";
 
   constructor(private o: RunOptions, private h: RunHandlers) {
     this.session = o.sessionId;
@@ -172,6 +181,12 @@ export class ClaudeRun {
     this.proc.on("error", (e) => this.finish(false, e.message));
     this.proc.on("close", (c) => this.finish(false, this.err.trim() || `Claude stoppede (kode ${c})`));
     this.send({ type: "user", message: { role: "user", content: o.prompt } });
+    this.note();
+  }
+
+  private note(action?: string): void {
+    if (action) this.action = action;
+    this.h.onProgress?.({ turn: this.turn, maxTurns: this.o.maxTurns, action: this.pending.length ? "Venter på godkendelse" : this.action });
   }
 
   get asking(): boolean { return this.pending.length > 0; }
@@ -198,6 +213,7 @@ export class ClaudeRun {
     this.send({ type: "control_response", response: { subtype: "success", request_id: r.id, response } });
     this.h.onAskGone();
     if (this.pending[0]) this.h.onAsk(this.toAsk(this.pending[0]));
+    else this.note("Arbejder");
     return true;
   }
 
@@ -225,11 +241,17 @@ export class ClaudeRun {
   private event(e: Record<string, any>): void {
     if (e.type === "system" && e.subtype === "init" && e.session_id) { this.session = e.session_id; this.h.onSession(e.session_id); }
     else if (e.type === "assistant" && !e.parent_tool_use_id) {
-      const t = (e.message?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n").trim();
+      this.turn++;
+      const content = e.message?.content ?? [];
+      const t = content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n").trim();
       if (t) { this.text = t; const s = splitReply(t).text; if (s) this.h.onText(s); }
+      const tool = content.find((c: any) => c.type === "tool_use" && c.name);
+      this.note(tool ? claudeAction(String(tool.name)) : "Arbejder");
     } else if (e.type === "rate_limit_event") {
+      const snap = parseRateLimitEvent(e);
+      if (snap) this.h.onUsage?.(snap);
       const r = e.rate_limit_info ?? {};
-      if (r.status === "rejected") { this.limited = true; if (Number(r.resetsAt)) this.resetsAt = new Date(Number(r.resetsAt) * 1000).toISOString(); }
+      if (r.status === "rejected") { this.limited = true; this.resetsAt = resetsAtIso(r.resetsAt) ?? (Number(r.resetsAt) ? new Date(Number(r.resetsAt) * 1000).toISOString() : this.resetsAt); }
     } else if (e.type === "control_request" && e.request?.subtype === "can_use_tool") {
       const q = e.request, rules: string[] = [];
       for (const s of q.permission_suggestions ?? []) if (s.type === "addRules" && s.behavior === "allow") for (const r of s.rules ?? []) rules.push(r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName);
@@ -237,6 +259,7 @@ export class ClaudeRun {
       // Normal local work in the project is answered here, so the owner presses once per step and not once per command
       if (q.tool_name !== "AskUserQuestion" && autoAllow(String(q.tool_name), input, { cwd: this.o.cwd, roots: [...(this.o.roots ?? []), ...this.o.addDirs] })) {
         this.send({ type: "control_response", response: { subtype: "success", request_id: e.request_id, response: { behavior: "allow", updatedInput: input } } });
+        this.note(claudeAction(String(q.tool_name)));
         return;
       }
       const same = `${q.tool_name} ${JSON.stringify(input)}`;
@@ -246,12 +269,13 @@ export class ClaudeRun {
         return;
       }
       this.pending.push({ id: e.request_id, tool: q.tool_name, input, rules });
-      if (this.pending.length === 1) this.h.onAsk(this.toAsk(this.pending[0], q.description));
+      if (this.pending.length === 1) { this.note("Venter på godkendelse"); this.h.onAsk(this.toAsk(this.pending[0], q.description)); }
     } else if (e.type === "control_cancel_request") {
       const first = this.pending[0]?.id === e.request_id;
       this.pending = this.pending.filter((p) => p.id !== e.request_id);
       if (first) { this.h.onAskGone(); if (this.pending[0]) this.h.onAsk(this.toAsk(this.pending[0])); }
     } else if (e.type === "result") {
+      const usage = parseResultUsage(e); if (usage) this.h.onUsage?.(usage);
       const t = String(e.result ?? "") || (e.is_error ? (e.errors ?? []).join("\n") : "") || this.text;
       this.finish(!e.is_error && e.subtype === "success", t, e.subtype === "error_max_turns");
       this.proc.stdin?.end();

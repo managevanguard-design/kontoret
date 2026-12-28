@@ -13,6 +13,7 @@
   },
   "claudeBin": "",
   "claudeMaxTurns": 40,
+  "claudeMaxConcurrent": 2,
   "autoHandoffToClaude": false,
   "autoAccept": true,
   "pauseSteps": [2, 3]
