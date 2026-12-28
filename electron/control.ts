@@ -459,7 +459,7 @@ export class Control {
     delete this.memory.dropped[t.deskId];
     const run: ClaudeRun = new ClaudeRun({
       bin: this.bin!, cwd, prompt: gone.length ? `${t.prompt}\n\n(Lav ikke disse. De er flyttet eller slettet: ${gone.map((x) => `"${x}"`).join(", ")})` : t.prompt, sessionId: this.memory.sessions[t.deskId] ?? null, maxTurns: this.cfg.claudeMaxTurns,
-      allow: always, addDirs: [], roots: this.gameRoots().flatMap((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" ? [r, path.dirname(r)] : [r]), dataDir: path.join(this.root, "claude-bridge", t.deskId),
+      allow: always, addDirs: this.gameRoots().filter((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" && fs.existsSync(path.dirname(r))).map((r) => path.dirname(r)), roots: this.gameRoots().flatMap((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" ? [r, path.dirname(r)] : [r]), dataDir: path.join(this.root, "claude-bridge", t.deskId),
     }, {
       onSession: (id) => { t.sessionId = id; },
       onText: (x) => { t.reply = x.slice(0, 6000); this.patch(t, { summary: clamp(x) }); },

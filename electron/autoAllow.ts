@@ -12,6 +12,8 @@ export interface AllowScope {
   cwd: string;
   /** Other folders that count as the project, such as the pf-studio folder */
   roots?: string[];
+  /** Which shell reads the command. The same text can mean two things. */
+  shell?: "bash" | "powershell";
 }
 
 const WIN = process.platform === "win32";
@@ -59,7 +61,9 @@ function resolveToken(tok: string, cwd: string): string | null {
     .replace(/\$env:([A-Za-z_][A-Za-z0-9_]*)/gi, (m, k) => process.env[k] ?? m)
     .replace(/^\$HOME(?=$|[\\/])/, os.homedir());
   if (/^[\\/]{2}/.test(t)) return t; // network share
-  if (WIN && /^[\\/]/.test(t) && !/^[A-Za-z]:/.test(t)) t = path.join(path.parse(cwd).root, t);
+  const msys = WIN ? /^\/(?:cygdrive\/)?([A-Za-z])(?:\/(.*))?$/.exec(t) : null;
+  if (msys) t = msys[1].toUpperCase() + ":\\" + (msys[2] ?? ""); // Git Bash writes /c/Users/...
+  else if (WIN && /^[\\/]/.test(t) && !/^[A-Za-z]:/.test(t)) t = path.join(path.parse(cwd).root, t);
   if (/\$env:|%[A-Za-z_]+%|^\$HOME/i.test(t)) return "/__unresolved_variable__"; // a variable we cannot see may point anywhere
   if (!WIN && /^[A-Za-z]:[\\/]/.test(t)) return t; // a Windows path on another system is never inside
   if (!WIN) t = t.replace(/\\/g, "/"); // PowerShell writes backslashes
@@ -114,7 +118,7 @@ const SAFE_HEADS = new Set([
   "get-childitem", "gci", "get-content", "gc", "get-item", "gi", "get-location", "gl", "test-path", "resolve-path", "measure-object", "select-object", "where-object", "sort-object", "format-list", "format-table", "out-string", "write-output", "write-host", "get-command", "group-object", "foreach-object", "compare-object",
   "mkdir", "md", "new-item", "ni", "touch", "cp", "copy", "copy-item", "cpi", "mv", "move", "move-item", "mi", "ren", "rename", "rename-item", "tee", "set-content", "add-content", "out-file",
   "sed", "awk", "jq", "true", "false", "sleep", "date", "uname", "whoami", "set-location", "sl", "pushd", "popd", "tar", "zip", "unzip", "gzip", "expand-archive", "compress-archive",
-  "python", "python3", "py", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "tsc", "vite", "tsx", "git", "ffmpeg", "ffprobe", "magick", "identify", "cwebp",
+  "python", "python3", "py", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "tsc", "vite", "tsx", "git", "ffmpeg", "ffprobe", "magick", "identify", "cwebp", "nvidia-smi",
 ]);
 
 const GIT_OK = new Set(["status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "ls-tree", "describe", "blame", "shortlog", "remote", "tag", "stash", "grep", "cat-file", "rev-list", "config", "add", "commit", "switch", "checkout", "merge", "init", "mv", "check-ignore", "count-objects"]);
@@ -152,8 +156,8 @@ function redirects(s: string): { rest: string; targets: string[] } {
 }
 
 /** Splits a command line into simple commands, keeping quoted text together. Null when it cannot be read safely. */
-function splitCommands(cmd: string): string[] | null {
-  const out: string[] = []; let cur = "", q: string | null = null;
+function splitCommands(cmd: string, shell: AllowScope["shell"] = "bash"): string[] | null {
+  const out: string[] = []; let cur = "", q: string | null = null, depth = 0;
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
     if (q) { cur += c; if (c === q) q = null; continue; }
@@ -163,13 +167,19 @@ function splitCommands(cmd: string): string[] | null {
       if (cmd[i - 1] === ">" || cmd[i + 1] === ">" || /\d/.test(cmd[i + 1] ?? "") && cmd[i - 1] === ">") { cur += c; continue; } // 2>&1
       return null; // background job, or PowerShell call operator
     }
+    // Only PowerShell has { blocks }; they are kept whole and read by safeBlocks. In Bash a lone { is just a word.
+    if (shell === "powershell") {
+      if (c === "{") depth++;
+      if (c === "}" && --depth < 0) return null;
+      if (depth > 0 && (c === "\n" || c === ";" || c === "|")) { cur += c === "\n" ? ";" : c; continue; }
+    }
     if (c === "\n" || c === ";" || c === "|") {
       if (c === "|" && cmd[i + 1] === "|") i++;
       out.push(cur); cur = ""; continue;
     }
     cur += c;
   }
-  if (q) return null;
+  if (q || depth) return null;
   out.push(cur);
   return out.map((s) => s.trim()).filter(Boolean);
 }
@@ -196,6 +206,113 @@ function looksLikePath(w: string): boolean {
 }
 
 
+const PS_ALIAS: Record<string, string> = { select: "select-object", "%": "foreach-object", "?": "where-object", foreach: "foreach-object", ft: "format-table", fl: "format-list", measure: "measure-object", group: "group-object", sort: "sort-object", gci: "get-childitem", ls: "get-childitem", dir: "get-childitem", cat: "get-content", type: "get-content", gc: "get-content" };
+const CALLS = "trim|trimstart|trimend|tolower|toupper|tostring|substring|split|replace|startswith|endswith|contains|indexof|lastindexof|padleft|padright";
+/** A PowerShell expression that only computes: $_ and its properties, texts, numbers, operators and harmless text calls. No bare word may occur, so no command can hide in it. */
+const EXPRESSION = new RegExp(`^(?:\\s|\\$(?:_|true|false|null)(?![\\w])|\\.(?:${CALLS})(?=\\()|\\.[A-Za-z_]\\w*(?![\\w(])|\\[(?:int|long|double|string|datetime|math)\\]|::(?:round|floor|ceiling|min|max)(?=\\()|\\d[\\d.]*(?:kb|mb|gb)?(?!\\w)|-[a-z]+(?!\\w)|''|[()\\[\\],+*/%!-])*$`, "i");
+const isExpression = (s: string): boolean => EXPRESSION.test(s.replace(/"[^"]*"|'[^']*'/g, "''"));
+
+/** Reads what stands inside { } in PowerShell. Each part must be a plain expression or a command that is safe by itself. */
+function safeBlocks(head: string, raw: string, scope: AllowScope): boolean {
+  const bare = raw.replace(/"[^"]*"|'[^']*'/g, (m) => "_".repeat(m.length)); // the same length, so positions fit
+  if (!/[{}]/.test(bare)) return true;
+  if (head === "foreach-object" || head === "where-object") {
+    const from = bare.indexOf("{"), to = bare.lastIndexOf("}");
+    if (from < 0 || to < from || bare.slice(to + 1).trim()) return false;
+    const parts = splitCommands(raw.slice(from + 1, to), "powershell");
+    return Boolean(parts) && parts!.every((p) => isExpression(p) || safeSimple(p, scope));
+  }
+  // Calculated columns: Select-Object @{n='KB';e={$_.Length/1KB}}
+  if (!["select-object", "sort-object", "group-object", "format-table", "format-list"].includes(head)) return false;
+  let ok = true;
+  const left = raw.replace(/@\{((?:"[^"]*"|'[^']*'|[^{}"'])*)\{((?:"[^"]*"|'[^']*'|[^{}"'])*)\}\s*;?\s*((?:"[^"]*"|'[^']*'|[^{}"'])*)\}/g, (_m, a: string, body: string, z: string) => {
+    if (!isExpression(body) || !/^\s*(?:(?:n|name|l|label)\s*=\s*(?:"[^"]*"|'[^']*')\s*;\s*)?(?:e|expression)\s*=\s*$/i.test(a) || (z.trim() && !/^(?:n|name|l|label)\s*=\s*(?:"[^"]*"|'[^']*')\s*$/i.test(z))) ok = false;
+    return "";
+  });
+  return ok && !/[{}]/.test(left.replace(/"[^"]*"|'[^']*'/g, ""));
+}
+
+/** Makes escaped quotes and comments harmless to read, so quotes pair up here as they do in the shell. Null when they cannot be trusted. */
+function normalise(cmd: string, shell: AllowScope["shell"]): string | null {
+  const ps = shell === "powershell", esc = ps ? "`" : "\\";
+  if (ps && (/[\u2018-\u201F]/.test(cmd) || /@["']\s*(\r?\n|$)/.test(cmd))) return null; // curly quotes count as quotes there, and here-strings have rules of their own
+  let out = "", q: string | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i], n = cmd[i + 1] ?? "";
+    if (q === "'") { out += c; if (c === "'") q = null; continue; }
+    if (c === esc && n) {
+      if (n === '"' || n === "'") { if (q) out += "'"; i++; continue; }
+      if (ps) { out += n === "\n" || n === "\r" ? " " : n; i += n === "\r" && cmd[i + 2] === "\n" ? 2 : 1; continue; }
+      out += c + n; i++; continue;
+    }
+    if (q) { out += c; if (c === q) q = null; continue; }
+    if (!ps && c === "$" && n === "'") return null; // $'..' has its own escapes
+    if (c === "#" && (!out || /[\s;|&(]$/.test(out))) { while (i + 1 < cmd.length && cmd[i + 1] !== "\n") i++; continue; }
+    if (c === '"' || c === "'") q = c;
+    out += c;
+  }
+  return q ? null : out;
+}
+
+
+/** PowerShell: $PWD is the current folder */
+function expandPwd(cmd: string): string {
+  return cmd.replace(/\$(?:\{PWD\}|PWD\b)/gi, ".");
+}
+
+/** A heredoc is text handed to the command. It is dropped when it only goes into a file inside the project; otherwise null (ask). */
+function stripHeredocs(cmd: string, scope: AllowScope): string | null {
+  if (!/<</.test(cmd)) return cmd;
+  const lines = cmd.split(/\r?\n/), out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = /<<-?\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_]\w*))/.exec(line);
+    if (!m || /<<</.test(line)) { if (/<<-?\s*\S/.test(line) && !/<</.test(line.replace(/<<<.*/g, ""))) return null; out.push(line); continue; }
+    if ((line.slice(0, m.index).match(/["']/g) ?? []).length) return null; // inside a text it is no heredoc
+    const tag = m[1] ?? m[2] ?? m[3];
+    const before = line.slice(0, m.index) + " " + line.slice(m.index + m[0].length);
+    // only plain writers may take a heredoc; an interpreter would run it
+    const head = ((words(redirects(before).rest) ?? []).filter((x) => x !== ";" && x !== "&&").pop() ?? "").toLowerCase();
+    const lead = (words(redirects(before).rest) ?? [])[0]?.toLowerCase() ?? "";
+    if (!["cat", "tee", "cd", "mkdir", "echo"].includes(lead)) return null;
+    if (!["cat", "tee", "set-content", "add-content", "out-file"].includes(head)) return null;
+    const targets = redirects(before).targets;
+    if (!targets.length || targets.some((t) => GUARDED.test(t) || !insideProject(t, scope))) return null;
+    let j = i + 1;
+    while (j < lines.length && lines[j].replace(/^\t+/, "").trim() !== tag) j++;
+    if (j >= lines.length) return null;
+    out.push(before); i = j;
+  }
+  return out.join("\n");
+}
+
+/** Simple PowerShell blocks that only look: if (Test-Path x) { ... }, foreach ($f in ...) is not included */
+function safePowerShellBlock(s: string, scope: AllowScope): boolean {
+  const m = /^(if|elseif)\s*\(((?:[^(){};|&]|\([^(){};|&]*\))*)\)\s*\{([^{}]*)\}\s*$/is.exec(s) ?? /^else\s*\{([^{}]*)\}\s*$/is.exec(s);
+  if (!m) return false;
+  if (m.length === 4) {
+    const cond = m[2].trim().replace(/^(-not\b|!)\s*/i, "").replace(/^\(([^()]*)\)$/, "$1").trim();
+    if (!/^(test-path|get-childitem|gci|get-item|gi)\b/i.test(cond) || /[()]/.test(cond) || !safeSimple(cond, scope)) return false;
+    const body = m[3];
+    const parts = splitCommands(body, "powershell");
+    return Boolean(parts) && parts!.every((p) => safeSimple(p, scope) || safePowerShellBlock(p, scope));
+  }
+  const parts = splitCommands(m[1], "powershell");
+  return Boolean(parts) && parts!.every((p) => safeSimple(p, scope));
+}
+
+function zipReadPath(s: string, scope: AllowScope): boolean {
+  const m = /openread\(\s*("[^"]*"|'[^']*')\s*\)\s*$/i.exec(s);
+  if (!m) return false;
+  const t = m[1].replace(/^["']|["']$/g, "");
+  return !/[$%*]/.test(t) && insideProject(t, scope);
+}
+
+/** A quoted argument such as "\bdome\b" or "\d+" is a regular expression, not a path from the root of the drive */
+function regexEscape(v: string): boolean {
+  return /^\\[bBdDsSwWtrn]/.test(v) && !/[\\/]/.test(v.replace(/\\[bBdDsSwWtrn]/g, "")) && !/^[A-Za-z]:/.test(v);
+}
+
 /** Checks one simple command: known harmless program, and every path stays inside the project */
 function safeSimple(s: string, scope: AllowScope): boolean {
   const red = redirects(s);
@@ -214,8 +331,21 @@ function safeSimple(s: string, scope: AllowScope): boolean {
     return !target || insideProject(target, scope);
   }
   if (head === "." || head === "source") return false; // runs a script file in the shell itself
+  const args = w.slice(i + 1), ps = scope.shell === "powershell";
+  if (PS_ALIAS[head] && !ps && !["select", "ft", "fl", "%", "?", "foreach", "measure", "group"].includes(head)) { /* in Bash these are the ordinary programs */ }
+  else if (PS_ALIAS[head] && PS_ALIAS[head] !== head) return safeSimple(red.rest.trim().replace(/^\S+/, PS_ALIAS[head]), scope);
+  if (ps && /^(['"]).+\1$/.test(red.rest.trim()) && !args.length) return true; // a bare text such as "---" is only printed
+  if (/^(if|elseif|else)\b/i.test(s.trim())) return safePowerShellBlock(s.trim(), scope);
+  // A parenthesised read followed by a property, such as (Get-FileHash a.html).Hash
+  const paren = /^\(\s*([^(){}]+?)\s*\)((?:\.[A-Za-z_]\w*)*)$/s.exec(red.rest.trim());
+  if (ps && paren && /^(get-filehash|get-item|gi|get-content|gc|test-path|resolve-path|get-childitem|gci)\b/i.test(paren[1].trim())) return safeSimple(paren[1].trim(), scope);
+  if (head === "add-type") return args.length === 2 && /^-a(ssemblyname)?$/i.test(args[0]) && /^system(\.(io\.compression(\.filesystem)?|drawing|web))?$/i.test(args[1]);
+  if (/^\$\w+\s*=/.test(s.trim())) return /^\$\w+\s*=\s*\[(system\.)?io\.compression\.zipfile\]::openread\(/i.test(s.trim()) && zipReadPath(s, scope);
+  if (/^\$\w+\.(dispose\(\))?$/i.test(prog) && !args.length && /\.dispose\(\)$/i.test(prog)) return true;
+  if (/^\$\w+\.entries$/i.test(prog) && !args.length) return true;
   if (!SAFE_HEADS.has(head)) return false;
-  const args = w.slice(i + 1);
+  if (head === "nvidia-smi" && !args.every((a) => /^(-L|-q|--list-gpus|--query|--query-gpu=.*|--format=.*)$/.test(a))) return false; // it can also change the card
+  if ((ps || /-object$/.test(head)) && !safeBlocks(head, red.rest, scope)) return false;
   if (fetchesCode(head, args, scope.cwd)) return false;
   // A variable is not known here, so it could point anywhere. PowerShell's own $_ and constants are fine.
   if (!["awk", "sed"].includes(head) && args.some((a) => /\$(\{|(?!(_|null|true|false)\b)[A-Za-z_])/i.test(a))) return false;
@@ -248,6 +378,7 @@ function safeSimple(s: string, scope: AllowScope): boolean {
     if (a.startsWith("-") && a.includes("=")) v = a.slice(a.indexOf("=") + 1);
     else if (a.startsWith("-") && !/^-[A-Za-z]/.test(a) && WIN) { /* cmd switch like /s */ }
     if (!a.startsWith("-") && GUARDED.test(a) && !["ls", "dir", "cat", "type", "rg", "grep", "find", "head", "tail", "git"].includes(head)) return false;
+    if (["rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls", "sed", "awk"].includes(head) && regexEscape(v)) continue; // "\bdome\b" is a search pattern, not a folder on the drive root
     if (looksLikePath(v) && !insideProject(v, scope)) return false;
     if (!a.startsWith("-") && /[\\/]/.test(a) && !insideProject(a, scope)) return false;
     // A plain name that is a link out of the project, such as "link" pointing to another folder
@@ -256,14 +387,28 @@ function safeSimple(s: string, scope: AllowScope): boolean {
   return true;
 }
 
-export function safeShellCommand(cmd: string, scope: AllowScope): boolean {
+export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" | "powershell" = "bash"): boolean {
+  // In PowerShell a backtick only escapes the next character. Undo that first, so a hidden "r`m" is still seen as "rm".
+  // In Bash a backtick runs a command, and stays blocked below.
+  const plain = normalise(cmd, shell);
+  if (plain === null) return false;
+  cmd = plain;
+  if (shell === "powershell") cmd = expandPwd(cmd);
   if (!cmd.trim() || cmd.length > 8000) return false;
+  // $(...) in PowerShell is a subexpression. Reading a property of the current pipeline object, $($_.Filename), is harmless.
+  if (shell === "powershell") {
+    cmd = cmd.replace(new RegExp(`\\$\\(\\s*\\$_(?:\\.(?:${CALLS})\\(\\)|\\.[A-Za-z_]\\w*(?![\\w(]))+\\s*\\)`, "gi"), "PSITEM");
+    if (/\$\(/.test(cmd)) return false;
+  }
   if (NEVER_AUTO.some((re) => re.test(cmd))) return false;
   if (/system32|[\\/]windows[\\/]|\/etc\/|program files/i.test(cmd)) return false;
-  const parts = splitCommands(cmd);
+  const cut = stripHeredocs(cmd, scope);
+  if (cut === null) return false;
+  cmd = cut;
+  const parts = splitCommands(cmd, shell);
   if (!parts) return false;
   // "cd" moves where the next part starts from
-  let at: AllowScope = { cwd: path.resolve(scope.cwd), roots: projectRoots(scope) };
+  let at: AllowScope = { cwd: path.resolve(scope.cwd), roots: projectRoots(scope), shell };
   for (const p of parts) {
     if (!safeSimple(p, at)) return false;
     const w = words(p) ?? [];
@@ -284,6 +429,6 @@ export function autoAllow(tool: string, input: Record<string, unknown>, scope: A
     if (!["Read", "Glob", "Grep", "LS"].includes(tool) && paths.some((p) => GUARDED.test(p) || GUARDED.test(realOf(path.resolve(scope.cwd, p))))) return false;
     return paths.every((p) => insideProject(p, scope));
   }
-  if (SHELL_TOOLS.has(tool)) return typeof input.command === "string" && safeShellCommand(input.command, scope);
+  if (SHELL_TOOLS.has(tool)) return typeof input.command === "string" && safeShellCommand(input.command, scope, tool === "PowerShell" ? "powershell" : "bash");
   return false;
 }

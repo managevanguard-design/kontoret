@@ -248,6 +248,84 @@ assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] 
   console.log("Godkendelses-loop: sikre lokale kommandoer godkendes selv, farlige spørger stadig: bestået");
 }
 
+// v0.4.5: the inspect commands seen live on 28 Dec (Redline step 5 and the other desks), written with this machine's own paths
+{
+  const { autoAllow } = await import(pathToFileURL(out));
+  const pf = path.join(dir, "Downloads", "pf-studio", "pf-studio");
+  const red = path.join(pf, "produktion", "12_redline_duelist"), neon = path.join(pf, "produktion", "01_neon_katana_rush_FORTSAET", "01_neon_katana_rush"), hyp = path.join(pf, "produktion", "hyperdome");
+  for (const d of [red, neon, hyp, path.join(pf, "produktion", "VAERKSTED")]) fs.mkdirSync(d, { recursive: true });
+  const roots = [path.join(pf, "produktion"), pf];
+  const win = process.platform === "win32";
+  // Git Bash form of an absolute Windows path: C:\Users\... -> /c/Users/...
+  const gb = (p) => "/" + p[0].toLowerCase() + p.slice(2).replace(/\\/g, "/");
+  const bs = (p) => p.replace(/\//g, "\\");
+  const check = (tool, cwd, cmd, want) => assert.equal(autoAllow(tool, { command: cmd }, { cwd, roots }), want, (want ? "skulle godkendes selv: " : "skulle spørge Peter: ") + cmd);
+
+  // Relative forms, on every system
+  const rel = [
+    ["PowerShell", red, "Get-ChildItem frontend\\g1\\f, frontend\\g1\\s, out, _incoming -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 250; Get-ChildItem .. -Filter *.md | Select Name; Test-Path GROK_DESIGN_BRIEF.md, asset_manifest.json, math_spec.json"],
+    ["Bash", red, "head -60 kilde/art.py; grep -n \"open\\\\|Path\\\\|/\" kilde/clean.py | head -30; ls ../VAERKSTED; ls ../VAERKSTED/* | head -80"],
+    ["PowerShell", neon, "Get-ChildItem -Name frontend, frontend\\g1, frontend\\test; Get-ChildItem frontend\\g1\\a -Name -ErrorAction SilentlyContinue | Select-Object -First 80; Get-ChildItem -Name ..\\..\\VAERKSTED -ErrorAction SilentlyContinue; if (Test-Path ..\\..\\VAERKSTED\\panel.html) { (Get-FileHash ..\\..\\VAERKSTED\\panel.html).Hash; (Get-FileHash VAERKSTED\\panel.html).Hash }"],
+    ["PowerShell", hyp, "Get-ChildItem -Recurse -Force | Select-Object FullName,Length; \"---\"; Get-ChildItem ..\\ -File | Select-Object Name,Length; \"---\"; Get-ChildItem ..\\..\\VAERKSTED | Select-Object Name"],
+    ["PowerShell", neon, "python -c \"import PIL,numpy;print(PIL.__version__,numpy.__version__)\"; Select-String -Path frontend\\g1\\game.js,frontend\\lib\\*.js -Pattern 'tsuba|gradient\\(' | ForEach-Object { \"$($_.Filename):$($_.LineNumber): $($_.Line.Trim())\" }"],
+    ["PowerShell", red, "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead(\"$PWD\\frontend\\g1\\a_hoej.zip\"); $z.Entries | ForEach-Object { \"{0}`t{1}\" -f $_.FullName,$_.Length }; $z.Dispose()"],
+    ["Bash", red, "cat ../MASTER_PIPELINE.md; cat ../../CLAUDE.md; ls assets out _incoming"],
+    ["PowerShell", red, "Get-ChildItem assets, out, _incoming | Select Name"],
+    ["Bash", hyp, "cat > _tjek/navn2.py <<'EOF'\nimport json,sys\nprint(1)\nEOF\npython _tjek/navn2.py"],
+    ["Bash", red, "nvidia-smi -L 2>&1 | head -2"],
+    ["Bash", red, "ls ../VAERKSTED && cat ../MASTER_PIPELINE.md; ls ../../CLAUDE.md"],
+  ];
+  for (const [tool, cwd, cmd] of rel) check(tool, cwd, cmd, true);
+  const relAsks = [
+    ["Bash", red, "ls ~/red 2>&1 | head"],
+    ["Bash", red, "ls ../../../../etc"],
+    ["Bash", red, "rm -rf ../VAERKSTED"],
+    ["PowerShell", red, "Get-ChildItem ../VAERKSTED | ForEach-Object { $_.Delete() }"],
+    ["Bash", red, "git checkout -- START_HER.md"],
+    ["Bash", red, "git switch -f main"],
+    ["Bash", red, "awk 'BEGIN{system(\"calc\")}'"],
+    ["Bash", red, "tar xf a.tar --checkpoint=1 --checkpoint-action=exec=sh"],
+    ["Bash", red, "rg --pre cat x ."],
+    ["Bash", red, "npx some-unknown-package"],
+    ["Bash", red, "pip install requests"],
+    ["Bash", red, "echo x > .claude/settings.json"],
+    ["Bash", red, "cp a.json .mcp.json"],
+    ["PowerShell", red, "if (Test-Path a) { Remove-Item -Recurse out }"],
+    ["PowerShell", red, "$(Remove-Item out)"],
+    ["PowerShell", red, "Get-ChildItem . `| Remove-Item"],
+    ["Bash", red, "python x.py <<'EOF'\nimport os\nEOF"],
+    ["Bash", red, "cat > ../../../../tmp/x.py <<'EOF'\nprint(1)\nEOF"],
+    ["Bash", red, "echo `whoami`"],
+  ];
+  for (const [tool, cwd, cmd] of relAsks) check(tool, cwd, cmd, false);
+
+  // A command must not hide in a block, a text, a comment or an escaped quote
+  const P = "PowerShell", B = "Bash";
+  for (const [tool, cmd] of [[P,'Get-ChildItem | ForEach-Object { "$($_.Delete())" }'],[P,'Get-ChildItem | ForEach-Object { Start-Process calc }'],[P,'Get-ChildItem | ForEach-Object { $_.Name; Start-Process calc }'],[P,"Get-ChildItem | Select-Object @{n='a';e={Start-Process calc}}"],
+[P,'if (Test-Path a) { Start-Process calc } elseif (Test-Path b) { ls }'],[P,'(gc a) + (Start-Process calc)'],[P,'$z=[IO.Compression.ZipFile]::OpenRead("a.zip").Foo((Start-Process calc))'],
+[P,'echo "a`"" ; Start-Process calc ; echo "b`""'],[P,"echo ' \u2019 ; Start-Process calc ; echo \u2018 '"],[P,'Get-Content \\secret.txt'],[P,'nvidia-smi --gpu-reset'],
+[B,'echo {; bash ond.sh'],[B,'"./ond"'],[B,'echo "a\\"" ; ond-program ; echo "b\\""'],[B,"ls # it's\nond-program # '"],[B,"echo $'a\\'' ; ond-program ; echo '"],[B,"cat '<<X' cat > a\nond-program\nX"],[B,'cat \\secret.txt']]) check(tool, red, cmd, false);
+  for (const [tool, cmd] of [[P,"Get-ChildItem | Select-Object Name,@{n='KB';e={[math]::Round($_.Length/1KB,1)}}"],[P,'Get-ChildItem | Where-Object { $_.Length -gt 5 -and $_.Name -like "*.png" } | % { "$($_.Name): $($_.Length)" }'],[P,'Get-ChildItem | ForEach-Object { Get-FileHash $_ }'],[P,"Get-Content a.txt | ForEach-Object { $_.Trim().ToLower() }"],
+[B,'grep -n "a\\"b" x.md'],[B,'ls out # kun se'],[B,'ls {a,b}'],[B,'rg "\\bdome\\b" src'],[B,'git log --oneline -5; echo "---"; ls'],[P,'if (-not (Test-Path out)) { New-Item -ItemType Directory out }'],[P,'Get-Content a.json | Select-String "\\d+"']]) check(tool, red, cmd, true);
+
+  // Absolute Windows and Git Bash forms, as the live sessions wrote them
+  if (win) {
+    check("Bash", red, "cd \"" + gb(red) + "\"; head -60 kilde/art.py; ls ../VAERKSTED; ls ../VAERKSTED/* | head -80", true);
+    check("Bash", hyp, "cd " + gb(hyp) + "; ls ../VAERKSTED", true);
+    check("PowerShell", red, "Get-ChildItem \"" + bs(pf) + "\" -Depth 1 | Select Name", true);
+    check("PowerShell", red, "Get-ChildItem \"" + bs(path.join(pf, "produktion")) + "\" -Filter *.md | Select Name", true);
+    check("Bash", red, "ls \"" + gb(path.join(dir, "AppData", "Roaming", "Kontoret")) + "\"", false);
+    check("Bash", red, "cat " + gb(path.dirname(path.dirname(pf))) + "/hemmelig.txt", false);
+    check("PowerShell", red, "Get-ChildItem \"" + bs(path.join(dir, "Downloads")) + "\" -Filter *redline* -Recurse -Depth 3", false);
+    check("Bash", red, "rm -rf \"" + gb(path.join(pf, "produktion", "VAERKSTED")) + "\"", false);
+  }
+  for (const [tool, p] of [["Read", path.join(pf, "produktion", "MASTER_PIPELINE.md")], ["Grep", path.join(pf, "produktion")], ["Glob", pf], ["Read", path.join(pf, "produktion", "VAERKSTED", "redning.py")]])
+    assert.equal(autoAllow(tool, { file_path: p, path: p }, { cwd: red, roots }), true, tool + " " + p);
+  assert.equal(autoAllow("Read", { file_path: path.join(dir, "Downloads", "udenfor.txt") }, { cwd: red, roots }), false);
+  assert.equal(autoAllow("Write", { file_path: path.join(dir, "Downloads", "udenfor.txt") }, { cwd: red, roots }), false);
+  assert.equal(autoAllow("Edit", { file_path: path.join(red, ".claude", "settings.json") }, { cwd: red, roots }), false);
+  console.log("v0.4.5: live-inspektionskommandoer godkendes selv, og vagterne holder: bestået" + (win ? "" : " (relative former; Windows-stier kun på Windows)"));
+}
 c.stop(); assert.ok(JSON.parse(fs.readFileSync(path.join(root, "kontoret-state.json"))).revision > 0);
 fs.rmSync(dir, { recursive: true, force: true });
 console.log("Kontrollaget: alle prøver bestået");
