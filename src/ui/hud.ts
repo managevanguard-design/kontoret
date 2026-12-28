@@ -234,9 +234,9 @@ export class Hud {
       const a = more.asks[ask.id];
       box.append(el("p", "sub", "Næste skridt"), el("p", "", a.title));
       if (a.detail) box.append(el("code", "", a.detail));
-      const say = (x: { yes: boolean; choice?: string }) => api.answer({ taskId: ask.id, askId: a.id, ...x }).then(() => void this.drawDesk());
+      const say = (x: { yes: boolean; always?: boolean; choice?: string }) => api.answer({ taskId: ask.id, askId: a.id, ...x }).then(() => void this.drawDesk());
       if (a.kind === "question") box.append(row(...(a.options ?? []).map((o, i) => btn(o, () => say({ yes: true, choice: o }), i === 0 ? "main core" : ""))));
-      else box.append(row(btn("Ja, fortsæt", () => say({ yes: true }), "main core"), btn("Nej", () => say({ yes: false }), "quiet")));
+      else box.append(row(btn("Ja, fortsæt", () => say({ yes: true }), "main core"), ...(a.kind === "permission" && a.canAlways ? [btn("Tillad altid", () => say({ yes: true, always: true }), "quiet")] : []), btn("Nej", () => say({ yes: false }), "quiet")));
       return box;
     }
     if (approval) {
@@ -308,6 +308,7 @@ export class Hud {
   private shots(deskId: string): { src: string; caption: string }[] {
     const short = deskId.replace(/^nf_/, "");
     const out = [
+      { src: assetUrl("boards/moodboard_" + deskId + ".webp"), caption: "Moodboard" },
       { src: assetUrl("boards/board_" + deskId + ".webp"), caption: "Konceptboard" },
       { src: assetUrl("posters/poster_" + deskId + ".webp"), caption: "Plakat" },
     ];

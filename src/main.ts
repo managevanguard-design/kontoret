@@ -34,8 +34,8 @@ renderer.shadowMap.autoUpdate = false; // nothing that casts a shadow moves
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x07090c);
 scene.environmentIntensity = 0.3;
-scene.add(new THREE.AmbientLight(0x1a1e26, 0.04));
-scene.add(new THREE.HemisphereLight(0x1e2430, 0x0b0d10, 0.06));
+const ambient = new THREE.AmbientLight(0x1a1e26, 0.04), hemisphere = new THREE.HemisphereLight(0x1e2430, 0x0b0d10, 0.06);
+scene.add(ambient, hemisphere);
 
 const camera = new THREE.PerspectiveCamera(66, window.innerWidth / window.innerHeight, 0.06, 80);
 const player = new FirstPerson(camera, canvas);
@@ -84,9 +84,18 @@ function apply(s: KontoretState): void {
   hud.update(s, floor);
 }
 
+/** The night city lives in the reflection of the windows, so it keeps its strength when the room gets darker */
+function keepCity(root: THREE.Object3D): void {
+  const m = (root.getObjectByName("city_glass") as THREE.Mesh | undefined)?.material;
+  if (m instanceof THREE.MeshStandardMaterial) { m.envMap = scene.environment; m.envMapRotation.copy(scene.environmentRotation); m.envMapIntensity = 0.24; m.needsUpdate = true; }
+}
+
 function enter(f: 0 | 1): void {
   if (!floors) return;
-  floor = f; scene.environmentIntensity = f ? 0.24 : 0.12; // the lobby is darker than the studio
+  floor = f; scene.environmentIntensity = f ? 0.05 : 0.12; // Floor 1: only the dimmed lift and the desks light the room
+  // The shared fill stays as it was on Floor 0 and is switched off on Floor 1
+  ambient.intensity = f ? 0 : 0.04; hemisphere.intensity = f ? 0 : 0.06;
+  if (f) keepCity(floors[1].group);
   floors.forEach((b, i) => { b.group.visible = i === f; });
   renderer.shadowMap.needsUpdate = true;
   const b = floors[f];

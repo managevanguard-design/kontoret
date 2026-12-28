@@ -5,6 +5,9 @@ import path from "node:path";
 import type { Ask } from "../src/shared/types";
 import { writeAtomic, writeJson } from "./files";
 import { killTree } from "./localJobs";
+import { autoAllow } from "./autoAllow";
+
+export { autoAllow, safeShellCommand, insideProject, projectRoots } from "./autoAllow";
 
 /** One conversation turn with the local Claude Code program, on the owner's own login.
  *  The message goes in through stdin, never through a command line, so its characters cannot be read as commands. */
@@ -18,6 +21,8 @@ export interface RunOptions {
   allow: string[];
   /** Read-only neighbours, such as the folder with the shared pipeline */
   addDirs: string[];
+  /** Other folders that count as the project for automatic permission, such as the pf-studio folder */
+  roots?: string[];
   dataDir: string;
 }
 export interface RunResult {
@@ -140,7 +145,7 @@ export class ClaudeRun {
   constructor(private o: RunOptions, private h: RunHandlers) {
     this.session = o.sessionId;
     const settings = path.join(o.dataDir, "claude-settings.json"), rules = path.join(o.dataDir, "claude-regler.md");
-    writeJson(settings, { permissions: { allow: ["Read", "Glob", "Grep", "Edit(./**)", ...o.allow] } });
+    writeJson(settings, { permissions: { allow: ["Read", "Glob", "Grep", "LS", "Edit(./**)", "Write(./**)", "MultiEdit(./**)", "NotebookEdit(./**)", "WebSearch", "WebFetch", ...o.allow] } });
     writeAtomic(rules, RULES);
     const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--permission-prompt-tool", "stdio", "--permission-mode", "default", "--settings", settings,
@@ -212,7 +217,13 @@ export class ClaudeRun {
     } else if (e.type === "control_request" && e.request?.subtype === "can_use_tool") {
       const q = e.request, rules: string[] = [];
       for (const s of q.permission_suggestions ?? []) if (s.type === "addRules" && s.behavior === "allow") for (const r of s.rules ?? []) rules.push(r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName);
-      this.pending.push({ id: e.request_id, tool: q.tool_name, input: q.input ?? {}, rules });
+      const input = (q.input ?? {}) as Record<string, unknown>;
+      // Normal local work in the project is answered here, so the owner presses once per step and not once per command
+      if (q.tool_name !== "AskUserQuestion" && autoAllow(String(q.tool_name), input, { cwd: this.o.cwd, roots: [...(this.o.roots ?? []), ...this.o.addDirs] })) {
+        this.send({ type: "control_response", response: { subtype: "success", request_id: e.request_id, response: { behavior: "allow", updatedInput: input } } });
+        return;
+      }
+      this.pending.push({ id: e.request_id, tool: q.tool_name, input, rules });
       if (this.pending.length === 1) this.h.onAsk(this.toAsk(this.pending[0], q.description));
     } else if (e.type === "control_cancel_request") {
       const first = this.pending[0]?.id === e.request_id;

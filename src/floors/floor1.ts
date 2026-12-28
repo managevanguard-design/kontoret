@@ -14,16 +14,19 @@ import type { DeskView, Lamp } from "../shared/types";
 import type { DeskRig, FloorBuild } from "./types";
 
 const WARM = 0xffb86b;
+/** The lift keeps its light, dimmed to this share of its old strength */
+const ELEVATOR_DIM = 0.4;
 /** Brightness of the picture, colour and strength of its light on the desk (spec section 7) */
 const SCREEN: Record<string, [number, number, number]> = { nf_hyperdome: [1.35, 0xffb347, 0.55], nf_redline: [1.4, 0xff5a3c, 0.5], nf_malecon: [1.3, 0xffa45c, 0.55], nf_stormwatch: [1.45, 0x9fb6d6, 0.45] };
 /** bx, bz: where the desk's board on wheels stands */
 const LAYOUT: { deskId: string; x: number; z: number; ry: number; bx: number; bz: number }[] = [
-  { deskId: "nf_hyperdome", x: -2.9, z: 0.35, ry: 0.16, bx: -4.95, bz: -0.55 },
-  { deskId: "nf_redline", x: -2.5, z: -3.1, ry: 0.1, bx: -4.55, bz: -4.1 },
-  { deskId: "nf_malecon", x: 0.9, z: -3.4, ry: 0, bx: 2.5, bz: -4.55 },
-  { deskId: "nf_stormwatch", x: 4.1, z: -2.7, ry: -0.14, bx: 5.95, bz: -3.75 },
-  { deskId: "nf_grok_visuals", x: 0.75, z: 0.1, ry: 0, bx: 2.45, bz: -0.85 },
-  { deskId: "nf_paused", x: 4.2, z: 0.9, ry: -0.2, bx: 6.0, bz: -0.15 },
+  // Boards on wheels stand well away from their desk, so there is a free passage between desk and board
+  { deskId: "nf_hyperdome", x: -2.9, z: 0.35, ry: 0.16, bx: -6.05, bz: -0.4 },
+  { deskId: "nf_redline", x: -2.5, z: -3.1, ry: 0.1, bx: -5.75, bz: -3.1 },
+  { deskId: "nf_malecon", x: 0.9, z: -3.4, ry: 0, bx: 0.9, bz: -5.15 },
+  { deskId: "nf_stormwatch", x: 4.1, z: -2.7, ry: -0.14, bx: 4.1, bz: -5.15 },
+  { deskId: "nf_grok_visuals", x: 0.75, z: 0.1, ry: 0, bx: 2.5, bz: 2.75 },
+  { deskId: "nf_paused", x: 4.2, z: 0.9, ry: -0.2, bx: 4.2, bz: 3.45 },
 ];
 
 /** Night Ferry Games: rolling walnut ceiling, concrete wall with posters, arched windows on the harbour. Always night. */
@@ -44,39 +47,21 @@ export async function buildFloor1(mats: MaterialLibrary): Promise<FloorBuild> {
   for (let i = 0; i < 96; i++) slats.setMatrixAt(i, m4.makeTranslation(L + 0.3 + i * 0.146, H / 2, -D / 2 + 0.13)); slats.castShadow = slats.receiveShadow = true; group.add(slats);
   ceiling(group, mats, W, D, H); await windows(group, mats, W, D, H);
 
-  // Framed posters: three on the concrete wall, three on the wall with the lift
-  const HANG: [string, number, number, number][] = [["nf_hyperdome", L + 0.1, -3.55, Math.PI / 2], ["nf_redline", L + 0.1, -2.1, Math.PI / 2], ["nf_malecon", L + 0.1, -0.65, Math.PI / 2], ["nf_stormwatch", -4.9, D / 2 - 0.1, Math.PI], ["nf_paused", -3.4, D / 2 - 0.1, Math.PI], ["nf_grok_visuals", 3.6, D / 2 - 0.1, Math.PI]];
-  for (const [id, x, z, ry] of HANG) {
-    const map = await loadTexture(`posters/poster_${id}.webp`), img = map.image as { width: number; height: number }, w = 1.0, h = (w * img.height) / img.width, f = new THREE.Group();
-    const at = (o: THREE.Mesh, px: number, py: number, pz: number) => { o.position.set(px, py, pz); f.add(o); };
-    at(box(w + 0.12, h + 0.12, 0.04, mats.obsidian), 0, 0, 0.02); at(box(w + 0.03, h + 0.03, 0.006, mats.brass), 0, 0, 0.042);
-    at(mesh(new THREE.PlaneGeometry(w, h), dimPrint(map), { cast: false }), 0, 0, 0.047);
-    put(f, x, 1.85, z, ry);
-  }
-  const pool = (i: number, dist: number, ang: number, x: number, y: number, z: number, tx: number, ty: number, tz: number, c = WARM) => { const s = new THREE.SpotLight(c, i, dist, ang, 0.85, 2); s.position.set(x, y, z); s.target.position.set(tx, ty, tz); group.add(s, s.target); };
-  // Poster accent lights, dimmed so the prints sit in the room instead of glowing
-  for (const z of [-3.55, -2.1, -0.65]) pool(2.0, 4.5, 0.42, L + 1.25, 3.4, z, L, 1.75, z, 0xffd0a0);
-  pool(5.2, 5, 0.62, -4.15, 3.4, D / 2 - 1.5, -4.15, 1.75, D / 2, 0xffd0a0); pool(2.6, 4.5, 0.42, 3.6, 3.4, D / 2 - 1.3, 3.6, 1.75, D / 2, 0xffd0a0);
-  // Light grazing down the walnut slats
-  for (const x of [-5.6, -0.9, 4.3]) pool(24, 5.5, 0.68, x, 3.3, -D / 2 + 0.95, x, 0.9, -D / 2 + 0.1);
+  // Curated gallery: every concept print hangs straight, framed alike, centred on one eye-level line
+  await gallery(group, mats, L, D);
 
   const pinTex = await loadTexture("textures/wall_night_ferry_pinboard.png");
   const pinboard = mesh(new THREE.PlaneGeometry(2.3, 1.29), new THREE.MeshStandardMaterial({ map: pinTex, color: 0xcbbba8, roughness: 0.85, envMapIntensity: 0.1 }), { cast: false });
   put(box(0.05, 1.37, 2.38, mats.obsidian), L + 0.12, 1.75, 3.75); put(pinboard, L + 0.15, 1.75, 3.75, Math.PI / 2);
-  const pin = new THREE.SpotLight(0xffd0a0, 8, 5, 0.55, 0.8, 2); pin.position.set(L + 1.8, 3.4, 3.75); pin.target.position.set(L, 1.7, 3.75); group.add(pin, pin.target);
-
-  // Unframed concept prints pinned straight onto the walls, with brass tacks or tape corners and a slight tilt
-  await pinnedPrints(group, mats, L, D);
-
-  // Warm fill in the corners, so they stay cozy up close as well as from across the room
-  for (const [x, z] of [[L + 1.3, -D / 2 + 1.3], [L + 1.3, D / 2 - 1.3], [W / 2 - 1.8, -D / 2 + 1.4], [W / 2 - 1.8, D / 2 - 1.5]] as const) {
-    const fill = new THREE.PointLight(0xffbe82, 3.2, 8.5, 1.15); fill.position.set(x, 2.35, z); group.add(fill);
-  }
 
   const arcade = await resolveSlot("arcade", () => createArcade(mats)); put(arcade, L + 0.62, 0, 1.35, Math.PI / 2);
-  for (const [x, z] of [[-3, -1.4], [2.6, -1.2]]) { const up = new THREE.PointLight(0xffa75a, 3.6, 4.6, 2); up.position.set(x, 2.55, z); group.add(up); } // lamplight thrown back up on the slats
+  // The only room light on Floor 1 is the lift, and it is dimmed. Everything else comes from the desks.
+  arcade.traverse((o) => { const m = (o as THREE.Mesh).material; for (const x of [m].flat()) if (x instanceof THREE.MeshStandardMaterial) x.emissiveIntensity = 0; });
   const elevator = createElevator(mats); put(elevator, 0, 0, D / 2 - 0.2, Math.PI);
-  const el = new THREE.SpotLight(WARM, 11, 5, 0.45, 0.7, 2); el.position.set(0, 3.5, 3.4); el.target.position.set(0, 1, D / 2); group.add(el, el.target);
+  const glow = new Set<THREE.MeshStandardMaterial>(); // the two doors share a material, which must be dimmed once
+  elevator.traverse((o) => { for (const x of [(o as THREE.Mesh).material].flat()) if (x instanceof THREE.MeshStandardMaterial && x.emissiveIntensity > 0) glow.add(x); });
+  for (const x of glow) x.emissiveIntensity *= ELEVATOR_DIM;
+  const el = new THREE.SpotLight(WARM, 11 * ELEVATOR_DIM, 5, 0.45, 0.7, 2); el.position.set(0, 3.5, 3.4); el.target.position.set(0, 1, D / 2); group.add(el, el.target);
   const angels = createGuardianTrio(mats); put(angels, 0, 0, 4.6);
 
   const colliders: FloorBuild["colliders"] = [[L, L + 1.15, 0.9, 1.8]], desks: DeskRig[] = [], interactives: THREE.Object3D[] = [elevator];
@@ -86,7 +71,7 @@ export async function buildFloor1(mats: MaterialLibrary): Promise<FloorBuild> {
   rug(1.4, 3.1, 0, 3.75, 0);
   for (const p of LAYOUT) {
     rug(2.9, 2.35, p.x + 0.38 * Math.sin(p.ry), p.z + 0.38 * Math.cos(p.ry), p.ry);
-    const stand = createRollingBoard(mats, await loadTexture(`boards/board_${p.deskId}.webp`)); stand.userData = { interactive: "board", deskId: p.deskId }; put(stand, p.bx, 0, p.bz, Math.atan2(p.x - p.bx, p.z + 0.85 - p.bz)); colliders.push([p.bx - 0.55, p.bx + 0.55, p.bz - 0.45, p.bz + 0.45]); interactives.push(stand);
+    const stand = createRollingBoard(mats, await loadTexture(`boards/moodboard_${p.deskId}.webp`)); stand.userData = { interactive: "board", deskId: p.deskId }; put(stand, p.bx, 0, p.bz, Math.atan2(p.x - p.bx, p.z + 0.85 - p.bz)); colliders.push([p.bx - 0.55, p.bx + 0.55, p.bz - 0.45, p.bz + 0.45]); interactives.push(stand);
     let desk = await resolveSlot("desk", () => createWorkstation(mats));
     if (!["screen_main", "screen_side"].every((n) => (desk.getObjectByName(n) as THREE.Mesh | undefined)?.isMesh)) desk = createWorkstation(mats);
     desk.traverse((o) => { if (/^screen_(main|side)$/.test(o.name)) (o as THREE.Mesh).material = new THREE.MeshStandardMaterial({ color: 0x050608, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.85 }); }); // each desk its own picture
@@ -143,8 +128,7 @@ async function windows(group: THREE.Group, mats: MaterialLibrary, W: number, D: 
   // Inner sill and head trim, a thin walnut ledge under the glass
   const sill = box(0.28, 0.045, D - 0.1, mats.walnut); sill.position.set(X - 0.12, 0.2, 0); group.add(sill);
   const head = box(0.16, 0.05, D - 0.1, steel); head.position.set(X - 0.04, H - 0.06, 0); group.add(head);
-  const glass = mesh(new THREE.PlaneGeometry(D, H), new THREE.MeshPhysicalMaterial({ color: 0x0b1422, roughness: 0.04, metalness: 0, transparent: true, opacity: 0.1, envMapIntensity: 1.15, clearcoat: 0.6, clearcoatRoughness: 0.08 }), { cast: false, receive: false }); glass.position.set(X + 0.02, H / 2, 0); glass.rotation.y = -Math.PI / 2; group.add(glass);
-  const moon = new THREE.DirectionalLight(0x6f8fc4, 0.06); moon.position.set(12, 9, 2); moon.target.position.set(0, 0, -1); group.add(moon, moon.target); // cold light from the harbour
+  const glass = mesh(new THREE.PlaneGeometry(D, H), new THREE.MeshPhysicalMaterial({ color: 0x0b1422, roughness: 0.04, metalness: 0, transparent: true, opacity: 0.1, envMapIntensity: 1.15, clearcoat: 0.6, clearcoatRoughness: 0.08 }), { cast: false, receive: false }); glass.name = "city_glass"; glass.position.set(X + 0.02, H / 2, 0); glass.rotation.y = -Math.PI / 2; group.add(glass);
 }
 
 
@@ -153,32 +137,41 @@ function dimPrint(map: THREE.Texture): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ map, color: 0xb7a898, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.82, envMapIntensity: 0.08 });
 }
 
-type PinSpot = { file: string; x: number; y: number; z: number; ry: number; w: number; tilt: number; hold: "tack" | "tape" };
-async function pinnedPrints(group: THREE.Group, mats: MaterialLibrary, L: number, D: number): Promise<void> {
-  const spots: PinSpot[] = [
-    { file: "boards/board_nf_hyperdome.webp", x: L + 0.46, y: 2.05, z: -D / 2 + 0.2, ry: 0, w: 0.72, tilt: -0.035, hold: "tack" },
-    { file: "posters/poster_nf_redline.webp", x: L + 1.55, y: 1.72, z: -D / 2 + 0.2, ry: 0, w: 0.52, tilt: 0.04, hold: "tape" },
-    { file: "screens/screen_malecon.png", x: L + 2.45, y: 2.15, z: -D / 2 + 0.2, ry: 0, w: 0.62, tilt: -0.02, hold: "tack" },
-    { file: "boards/board_nf_stormwatch.webp", x: L + 3.45, y: 1.78, z: -D / 2 + 0.2, ry: 0, w: 0.7, tilt: 0.03, hold: "tape" },
-    { file: "posters/poster_nf_malecon.webp", x: L + 0.12, y: 2.55, z: 1.55, ry: Math.PI / 2, w: 0.46, tilt: 0.045, hold: "tack" },
-    { file: "screens/screen_redline.png", x: L + 0.12, y: 1.15, z: 2.35, ry: Math.PI / 2, w: 0.58, tilt: -0.03, hold: "tape" },
-    { file: "boards/board_nf_grok_visuals.webp", x: 1.85, y: 2.35, z: D / 2 - 0.12, ry: Math.PI, w: 0.66, tilt: -0.025, hold: "tack" },
-    { file: "posters/poster_nf_stormwatch.webp", x: 5.15, y: 1.85, z: D / 2 - 0.12, ry: Math.PI, w: 0.48, tilt: 0.035, hold: "tape" },
-    { file: "screens/screen_hyperdome.png", x: -1.55, y: 2.45, z: D / 2 - 0.12, ry: Math.PI, w: 0.55, tilt: 0.02, hold: "tack" },
+type GalleryPiece = { file: string; w: number; h: number };
+type GalleryWall = { ry: number; fixed: number; from: number; to: number; pieces: string[] };
+const GALLERY_H = 0.92, GALLERY_Y = 1.8, FRAME = 0.12;
+
+/**
+ * Straight, evenly spaced rows of framed concept prints, all centred on one horizontal line at eye level.
+ * `from`/`to` is the free stretch of wall along its own axis; each row is centred in its stretch.
+ */
+async function gallery(group: THREE.Group, mats: MaterialLibrary, L: number, D: number): Promise<void> {
+  const pieces: Record<string, GalleryPiece> = {};
+  const piece = async (file: string): Promise<GalleryPiece> => {
+    if (!pieces[file]) { const map = await loadTexture(file), img = map.image as { width: number; height: number }; pieces[file] = { file, w: (GALLERY_H * img.width) / img.height, h: GALLERY_H }; (pieces[file] as GalleryPiece & { map?: THREE.Texture }).map = map; }
+    return pieces[file];
+  };
+  // Left concrete wall (three portraits), the walnut slat wall at the back (four prints), and the lift wall in two groups, one each side of the lift
+  const walls: GalleryWall[] = [
+    { ry: Math.PI / 2, fixed: L + 0.1, from: -D / 2 + 0.45, to: 0.55, pieces: ["posters/poster_nf_hyperdome.webp", "posters/poster_nf_redline.webp", "posters/poster_nf_malecon.webp"] },
+    { ry: 0, fixed: -D / 2 + 0.2, from: L + 0.6, to: 6.6, pieces: ["boards/board_nf_hyperdome.webp", "posters/poster_nf_redline.webp", "screens/screen_malecon.png", "boards/board_nf_stormwatch.webp"] },
+    { ry: Math.PI, fixed: D / 2 - 0.1, from: -6.7, to: -1.55, pieces: ["posters/poster_nf_stormwatch.webp", "screens/screen_hyperdome.png", "posters/poster_nf_paused.webp"] },
+    { ry: Math.PI, fixed: D / 2 - 0.1, from: 1.55, to: 6.7, pieces: ["boards/board_nf_grok_visuals.webp", "posters/poster_nf_grok_visuals.webp", "screens/screen_redline.png"] },
   ];
-  const tack = new THREE.MeshStandardMaterial({ color: 0xc8a165, roughness: 0.35, metalness: 0.8 });
-  const tape = new THREE.MeshStandardMaterial({ color: 0xd8c7a4, roughness: 0.9, transparent: true, opacity: 0.72 });
-  for (const s of spots) {
-    const map = await loadTexture(s.file), img = map.image as { width: number; height: number };
-    const w = s.w, h = (w * img.height) / img.width, g = new THREE.Group();
-    const paper = mesh(new THREE.PlaneGeometry(w, h), dimPrint(map), { cast: false });
-    paper.position.z = 0.004; g.add(paper);
-    if (s.hold === "tack") {
-      const t = mesh(new THREE.SphereGeometry(0.018, 10, 8), tack, { cast: false }); t.position.set(0, h / 2 - 0.035, 0.016); g.add(t);
-    } else {
-      for (const sx of [-1, 1]) { const t = mesh(new THREE.PlaneGeometry(0.11, 0.035), tape, { cast: false }); t.position.set(sx * (w / 2 - 0.05), h / 2 - 0.01, 0.008); t.rotation.z = sx * 0.5; g.add(t); }
+  for (const wall of walls) {
+    const items = await Promise.all(wall.pieces.map(piece));
+    const outer = items.map((p) => p.w + FRAME), span = outer.reduce((a, b) => a + b, 0), gap = (wall.to - wall.from - span) / (items.length + 1);
+    let cursor = wall.from + gap;
+    for (const [i, p] of items.entries()) {
+      const u = cursor + outer[i] / 2; cursor += outer[i] + gap;
+      const f = new THREE.Group(), map = (p as GalleryPiece & { map?: THREE.Texture }).map!;
+      const at = (o: THREE.Mesh, px: number, py: number, pz: number) => { o.position.set(px, py, pz); f.add(o); };
+      at(box(p.w + FRAME, p.h + FRAME, 0.04, mats.obsidian), 0, 0, 0.02); at(box(p.w + 0.03, p.h + 0.03, 0.006, mats.brass), 0, 0, 0.042);
+      at(mesh(new THREE.PlaneGeometry(p.w, p.h), dimPrint(map), { cast: false }), 0, 0, 0.047);
+      // The left wall row runs along z; the back wall and the lift wall rows run along x
+      if (wall.ry === Math.PI / 2) f.position.set(wall.fixed, GALLERY_Y, u); else f.position.set(u, GALLERY_Y, wall.fixed);
+      f.rotation.y = wall.ry; group.add(f);
     }
-    g.position.set(s.x, s.y, s.z); g.rotation.y = s.ry; g.rotation.z = s.tilt; group.add(g);
   }
   void mats;
 }

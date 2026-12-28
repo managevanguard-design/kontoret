@@ -153,6 +153,10 @@ assert.equal(c.detail("nf_stormwatch").tasks[0].summary, "Alt er grønt. Næste:
   assert.match(fix, /frontend\/style\.css/); assert.match(fix, /Trin 9 er blokeret/); assert.match(fix, /animationsspecifikation/i); assert.ok(fix.includes(CLAUDE_ONE_PASS));
   for (let n = 1; n <= 9; n++) { const t = orchestratePrompt("Redline", n, "continue"); assert.ok(t.includes("cubic-bezier(0.22, 1, 0.36, 1)"), "spec missing in step " + n); assert.equal(t.includes(CLAUDE_ONE_PASS), n !== 3, "one-pass rule step " + n); assert.ok(t.length < 16000, "prompt too long " + t.length); }
   assert.ok(fix.length < 16000);
+  // 28 Dec 2026: bob and the critic round ride along in steps 3, 5 and 8, and in the Stormwatch fix
+  for (let n = 1; n <= 9; n++) { const t = orchestratePrompt("Redline", n, "continue"); assert.equal(t.includes("dream-loop"), [3, 5, 8].includes(n), "critic round step " + n); assert.equal(t.includes("bob (valgfri"), n === 3, "bob step " + n); assert.ok(!t.includes("img2threejs") && !t.includes("sculta"), "kontoret tool leaked into game step " + n); assert.ok(t.length < 16000, "prompt too long " + t.length); }
+  assert.match(fix, /KRITIK_TRIN_9/);
+  console.log("Værktøjer og kritikrunde: bestået");
   console.log("Stormwatch-scanner og animationsspec: bestået");
 }
 
@@ -175,6 +179,75 @@ process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`, { mode
 
 const old = [{ ...a, status: "waiting_owner", updatedAt: new Date(Date.now() - 80 * 3600e3).toISOString() }];
 assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] })).map((f) => f.code).join(), "DRIFT,BLOCKED");
+// Approval loop: one press per step. Normal local work is answered by Kontoret, dangerous or outside work still asks.
+{
+  const { ClaudeRun, autoAllow } = await import(pathToFileURL(out));
+  const base = path.join(dir, "Downloads", "pf-studio", "pf-studio"), cwd = path.join(base, "produktion", "hyperdome"), outside = path.join(dir, "outside");
+  fs.mkdirSync(cwd, { recursive: true }); fs.mkdirSync(outside, { recursive: true }); fs.mkdirSync(path.join(base, "shared"), { recursive: true });
+  fs.symlinkSync(outside, path.join(cwd, "link"));
+  const scope = { cwd }, sh = (c) => autoAllow("Bash", { command: c }, scope);
+  const safe = ["ls -la", "dir", "cat START_HER.md", "rg -n RTP math/", "grep -rn bonus src", "find . -name '*.png'", "head -50 stats.json", "tail -5 log.txt", "wc -l *.md 2>&1", "stat assets/a.png", "file assets/a.png",
+    "git status", "git diff --stat", "git log --oneline -5", "python3 scripts/stats.py", "python scripts/x.py --in ../shared/data.json", "node tools/build.mjs", "npm run build", "npm test", "npx tsc --noEmit",
+    "mkdir -p out/trin1", "cp assets/a.png out/", "mv out/a.png out/b.png", "ls ../..", "cat ../../MASTER_PIPELINE.md", "ls -la | head -20", "cd assets && ls", "echo hej > out/note.txt",
+    "Get-ChildItem -Recurse", "Get-Content .\\START_HER.md", "Get-ChildItem ..\\..", "Copy-Item a.png out\\", "python3 -c \"import json;print(json.load(open('stats.json')))\"",
+    "ls ../media && cat ../media/stats.json", "rg --files assets",
+    "git log --format=%h", "Get-ChildItem | Format-Table", "npm install", "npm ci", "awk '{print $NF}' a.txt", "Get-ChildItem | Where-Object { $_.Length -gt 5 }", "rg \"a > b\" src", "rg /api/ src", "cd assets && ls ..", "node tools/x.mjs 2>&1 | tail -5", "ls 2>/dev/null", "git checkout -b ny-gren"];
+  for (const c of safe) assert.equal(sh(c), true, "skulle godkendes selv: " + c);
+  const ask = ["rm -rf out", "rm out/a.png", "del /s out", "rmdir /s /q out", "Remove-Item -Recurse out", "git push", "git push origin main", "git reset --hard", "git clean -fd", "git checkout -- .",
+    "curl -X POST https://x.dk -d @a", "curl https://x.dk", "wget http://x", "Invoke-WebRequest -Uri https://x -Method POST -InFile a", "npm publish", "setx PATH x", "reg add HKCU\\\\x",
+    "cat /etc/passwd", "ls /usr/bin", "cat ~/.ssh/id_rsa", "cat ../../../../outside/x", "cp a.png ../../../../outside/", "echo x > " + path.join(outside, "y"), "ls link", "cat link/secret", "ls && rm -rf .",
+    "echo $(whoami)", "bash -c 'ls'", ". ./env.sh", "python3 -c \"import shutil; shutil.rmtree('out')\"", "node -e \"require('child_process').execSync('x')\"", "find . -delete", "sudo ls", "powershell -enc AAAA",
+    "cat C:\\\\Windows\\\\System32\\\\drivers\\\\etc\\\\hosts", "ls; curl x", "Get-Content $env:USERPROFILE\\\\x.txt", "stripe charges create", "format c:", "ls & dir",
+    "X=/home; cat $X/a", "cat ${HOME}/.ssh/id_rsa", "cd ../.. && cat ../../../hemmelig", "echo x>/home/u/.bashrc", "echo x>../../../../../ude", "ls >&/home/u/x", "tar xf a.tar -C/home/u", "tar xf a --checkpoint-action=exec=sh", "awk 'BEGIN{system(\"x\")}'", "rg --pre ./x a",
+    "git checkout START_HER.md", "git switch -f main", "npx ukendt-pakke", "npm install ukendt-pakke", "npm i -g x", "python -m pip install x", "python3 -c \"open('/home/u/x','w')\"", "Get-ChildItem | ForEach-Object { $_.Delete() }", "echo x > .git/hooks/pre-commit", "cp a .claude/settings.json", "rg --files /home"];
+  fs.writeFileSync(path.join(cwd, "START_HER.md"), "x");
+  for (const c of ask) assert.equal(sh(c), false, "skulle spørge Peter: " + c);
+  assert.equal(autoAllow("PowerShell", { command: "Get-ChildItem -Recurse | Select-Object Name" }, scope), true);
+  assert.equal(autoAllow("PowerShell", { command: "Remove-Item -Recurse -Force out" }, scope), false);
+  for (const [tool, input, want] of [["Write", { file_path: "out/a.md" }, true], ["Write", { file_path: path.join(cwd, "out/a.md") }, true], ["Edit", { file_path: "../../MASTER_PIPELINE.md" }, true],
+    ["MultiEdit", { file_path: "src/a.ts" }, true], ["NotebookEdit", { notebook_path: "n.ipynb" }, true], ["Glob", { pattern: "*" }, true], ["Read", { file_path: path.join(base, "shared", "x.md") }, true],
+    ["Write", { file_path: path.join(outside, "a") }, false], ["Write", { file_path: "link/a" }, false], ["Write", { file_path: ".claude/settings.json" }, false], ["Edit", { file_path: ".git/hooks/pre-commit" }, false], ["Edit", { file_path: "../hyperdome/link/a" }, false], ["Read", { file_path: "/etc/hosts" }, false],
+    ["WebSearch", { query: "stake engine" }, true], ["WebFetch", { url: "https://stake-engine.com" }, true], ["AskUserQuestion", {}, false], ["mcp__x__y", {}, false]])
+    assert.equal(autoAllow(tool, input, scope), want, tool + " " + JSON.stringify(input));
+
+  // Through the runner itself, with a stand-in for Claude Code that asks for permission
+  const fake = path.join(dir, "fake-claude.mjs"), log = path.join(dir, "fake-claude-log.jsonl");
+  const reqs = [
+    ["r1", "Bash", { command: "ls -la ../media", description: "Summarize nearest game stats and media" }],
+    ["r2", "Bash", { command: "rg -n effect ../media/profiles.json", description: "Show profile effects for nearest games" }],
+    ["r3", "Write", { file_path: path.join(cwd, "out", "TRIN_1.md") }],
+    ["r4", "WebSearch", { query: "stake engine trending games" }],
+    ["r5", "Bash", { command: "rm -rf out" }],
+    ["r6", "Bash", { command: "git push" }],
+    ["r7", "Write", { file_path: path.join(outside, "a.txt") }],
+    ["r8", "AskUserQuestion", { questions: [{ question: "Hvilken stil?", options: [{ label: "A" }] }] }],
+  ];
+  fs.writeFileSync(fake, "#!/usr/bin/env node\nimport fs from 'node:fs';\nconst reqs = " + JSON.stringify(reqs) + ";\nlet buf = '';\nprocess.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const e = JSON.parse(line);\n  if (e.type === 'user') for (const [id, tool, input] of reqs) process.stdout.write(JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: tool, input } }) + '\\n');\n  else if (e.type === 'control_response') fs.appendFileSync(" + JSON.stringify(log) + ", JSON.stringify(e.response) + '\\n');\n} });\n");
+  const fakeSh = path.join(dir, "fake-claude.sh"); fs.writeFileSync(fakeSh, "#!/bin/sh\nexec \"" + process.execPath + "\" \"" + fake + "\" $@\n"); fs.chmodSync(fakeSh, 0o755); // the test has emptied PATH, so name node directly
+  const dataDir = path.join(dir, "claude-bridge-test"); fs.mkdirSync(dataDir, { recursive: true });
+  const asks = [];
+  const run = new ClaudeRun({ bin: fakeSh, cwd, prompt: "Trin 1", sessionId: null, maxTurns: 5, allow: [], addDirs: [], roots: [path.join(base, "produktion"), base], dataDir },
+    { onSession() {}, onText() {}, onAsk: (a) => asks.push(a), onAskGone() {}, onDone() {} });
+  await wait(1500);
+  const answered = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+  assert.deepEqual(answered.map((a) => a.request_id), ["r1", "r2", "r3", "r4"], JSON.stringify(answered));
+  assert.ok(answered.every((a) => a.response.behavior === "allow"));
+  assert.deepEqual(asks.map((a) => a.id), ["r5"]);
+  assert.equal(asks[0].kind, "permission");
+  run.answer("r5", { yes: false }); await wait(200);
+  assert.deepEqual(asks.map((a) => a.id), ["r5", "r6"]);
+  run.answer("r6", { yes: false }); await wait(200);
+  assert.deepEqual(asks.map((a) => a.id), ["r5", "r6", "r7"]);
+  run.answer("r7", { yes: false }); await wait(200);
+  assert.deepEqual(asks.map((a) => a.id), ["r5", "r6", "r7", "r8"]); assert.equal(asks[3].kind, "question");
+  const denied = fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).slice(4);
+  assert.deepEqual(denied.map((a) => [a.request_id, a.response.behavior]), [["r5", "deny"], ["r6", "deny"], ["r7", "deny"]]);
+  const settings = JSON.parse(fs.readFileSync(path.join(dataDir, "claude-settings.json")));
+  for (const r of ["Write(./**)", "MultiEdit(./**)", "WebSearch", "WebFetch"]) assert.ok(settings.permissions.allow.includes(r), r);
+  run.kill();
+  console.log("Godkendelses-loop: sikre lokale kommandoer godkendes selv, farlige spørger stadig: bestået");
+}
+
 c.stop(); assert.ok(JSON.parse(fs.readFileSync(path.join(root, "kontoret-state.json"))).revision > 0);
 fs.rmSync(dir, { recursive: true, force: true });
 console.log("Kontrollaget: alle prøver bestået");

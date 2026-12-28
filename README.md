@@ -55,6 +55,11 @@ Overblik åbnes med M, Tab eller messingtavlen ved elevatoren i lobbyen.
 - Stormwatch-kontrollen (`scanStormwatch` i `electron/progress.ts`) læser spillets CSS, HTML og JS og spærrer trin 9, til fundene er rettet. Filerne læses kun igen, når en af dem er ændret.
 - Egne beskeder ligger under **Avanceret**.
 
+## Godkendelser under et trin
+
+Normalt arbejde i spillets mappe og `pf-studio` godkender Kontoret selv (`electron/autoAllow.ts`). Der spørges stadig ved sletning, `git push`, netværk, nye pakker fra internettet, filer uden for projektet og filer, der styrer tilladelser (`.claude`, `.git`).
+Et script, Claude selv har skrevet i projektet, kan køre uden at spørge.
+
 ## Koden
 
 | Fil | Ansvar |

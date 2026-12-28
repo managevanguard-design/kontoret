@@ -169,6 +169,29 @@ export const STYLE_DIRECTION =
 export const CLAUDE_ONE_PASS =
   "Spar tid og usage: Byg alle punkter i én samlet omgang først. Kør ikke build, tests eller skærmbilleder efter hvert lille deltrin. Kør ét samlet build og én samlet kontrol til sidst.";
 
+/**
+ * Pipeline tools, owner request 28 Dec 2026: bob and the dream-loop critic pattern in the game pipeline,
+ * img2threejs and sculta only for Kontoret 3D scene upgrades (not sent in game steps).
+ */
+export const STEP_TOOLS: Readonly<Record<number, readonly string[]>> = {
+  3: [
+    "bob (valgfri, trin 3): er objektsymboler som mønter, krystaller, knapper, mekanik eller emblemer uens i lys, vinkel eller stil, så pre-render hele sættet med bob fra ét kort script, så alle får samme lys og vinkel. Lever gennemsigtige PNG-filer (render(transparent=true)) eller dreje-frames som spritesheet. Brug ikke photo(), slid, snavs eller fotorealisme: farver, kant og lys skal være markante og stiliserede. Findes bob ikke, så skriv scriptet og notér det i TRIN_3.md.",
+    "Kritikrunde (trin 3, efter dream-loop-mønsteret): før designpakken afleveres, sammenlign hvert aktivark med den valgte stilretning, fem godkendte spil, de 6 ufravigelige grafikkrav og Stormwatch-porten. Skriv konkrete fejl (hvad, hvor, hvordan det rettes), ret alle i én omgang, og se ét nyt samlet sæt billeder. Højst 2-3 runder, gemt som KRITIK_TRIN_3.md. Stadig rødt efter 3 runder: stop og lad Peter se billederne. Ingen underagenter uden Peters ja.",
+  ],
+  5: [
+    "Kritikrunde (trin 5, efter dream-loop-mønsteret): tag ét samlet sæt skærmbilleder af spillet i drift (desktop 16:9, mobil 9:16, startskærm, bonus og gevinstniveau) og sammenlign med Peters godkendte stil fra trin 3, designpakken og fem godkendte spil. Giv hvert punkt i Stormwatch-porten, de 6 ufravigelige grafikkrav og animationsspecifikationen grøn eller rød med billedsti. Ret alle røde punkter i én omgang, byg én gang, og tag ét nyt samlet sæt billeder. Højst 2-3 runder, gemt som KRITIK_TRIN_5.md. Stadig rødt efter 3 runder: stop og lad Peter se billederne. Opfind ikke et nyt målbillede, og brug ingen underagenter uden Peters ja.",
+  ],
+  8: [
+    "Kritikrunde (trin 8, efter dream-loop-mønsteret): gentag sammenligningen på ét samlet sæt skærmbilleder af den færdige build mod Peters godkendte stil, Stormwatch-porten, de 6 ufravigelige grafikkrav og animationsspecifikationen. Ret kun det, der er rødt, i én omgang, og kontrollér én gang til. Højst 2-3 runder, gemt som KRITIK_TRIN_8.md. Stadig rødt efter 3 runder: stop og lad Peter se billederne. Kritikrunden erstatter ikke Peters videogennemgang.",
+  ],
+};
+
+/** Kontoret 3D scene upgrades (Floor 0/1), beside game production. Reference for Kontoret tasks, never added to game step prompts. */
+export const KONTORET_SCENE_TOOLS: readonly string[] = [
+  "img2threejs er førstevalg, når en ting i Kontoret (møbler, skriveborde, jukebox, rekvisitter, figurer på Etage 0 og 1) skal bygges eller løftes ud fra et referencebillede: output er en redigerbar TypeScript-factory, der giver en THREE.Group med pivoter, klar til animation.",
+  "sculta bruges, når der skal præcis geometri til (mål, huller, samlinger) eller en model skal konverteres, uden Blender. Leverer GLB til Three.js. Forhåndsvisningen er teknisk og er ikke færdig grafik.",
+];
+
 export const pipelineStep = (n: number): PipelineStep => PIPELINE[Math.min(9, Math.max(1, n)) - 1];
 
 /** The step being worked towards: the first step whose gate is not passed */
@@ -206,6 +229,8 @@ export function orchestratePrompt(project: string, step: number, mode: "start" |
     "",
     "Stop ved porten, skriv ærligt hvad der ikke er bevist, og sig hvad Peter skal se. Upload, indsend, betal eller acceptér aldrig vilkår.",
   ];
+  const tools = STEP_TOOLS[s.step];
+  if (tools) lines.push("", "Værktøjer og kritik i dette trin:", ...tools.map((g) => "- " + g));
   if (s.engine === "claude" || s.engine === "local_pc") lines.push("", CLAUDE_ONE_PASS);
   return lines.join("\n");
 }
@@ -281,6 +306,7 @@ export function stormwatchFixPrompt(project: string, findings: readonly Stormwat
     "",
     STYLE_DIRECTION,
     "",
+    "Når filerne er rettet: tag ét samlet sæt skærmbilleder af spillet i drift og sammenlign med Peters godkendte stil, Stormwatch-porten og animationsspecifikationen. Ret rester i én omgang, højst 2-3 runder, gemt som KRITIK_TRIN_9.md.",
     "Kør derefter den automatiske godkendelseskontrol igen, og skriv resultatet i spillets mappe. Upload eller indsend aldrig selv.",
     "",
     CLAUDE_ONE_PASS,
