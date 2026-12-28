@@ -35,6 +35,7 @@ declare global {
   /** Model files present at build time, with their sizes */
   const __MODELS__: Record<string, number>;
   const __SCREENS__: string[];
+  const __VERSION__: string;
   interface Window {
     kontoret?: KontoretNative;
     __KONTORET_READY__?: boolean;

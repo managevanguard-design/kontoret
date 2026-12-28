@@ -54,7 +54,7 @@ export class Hud {
   constructor(readonly root: HTMLElement, private h: HudHandlers, private jukebox: JukeboxPlayer) {
     const api = window.kontoret;
     this.where = el("div", "where"); this.hint = el("div", "hint hidden"); this.panel = el("section", "panel hidden"); this.panel.setAttribute("role", "dialog");
-    this.lock = el("div", "start", el("h1", "", "Kontoret"), row(btn("Gå ind", () => { this.lock.classList.add("hidden"); void this.jukebox.play().catch(() => undefined); this.h.onClose(); }, "main"), btn("Vælg musik", () => this.pickMusic())), el("p", "keys", "WASD gå · E brug · N næste · M overblik"));
+    this.lock = el("div", "start", el("h1", "", "Kontoret"), row(btn("Gå ind", () => { this.lock.classList.add("hidden"); void this.jukebox.play().catch(() => undefined); this.h.onClose(); }, "main"), btn("Vælg musik", () => this.pickMusic())), el("p", "keys", `WASD gå · E brug · N næste · M overblik · v${__VERSION__}`));
     root.append(this.where, el("div", "crosshair"), this.hint, this.panel, this.lock);
     // A redraw between press and release would swallow the click
     this.panel.addEventListener("pointerdown", () => { this.down = true; });
@@ -142,7 +142,7 @@ export class Hud {
 
   private setup(): HTMLElement | null {
     const c = this.state?.claude, api = window.kontoret; if (!c || !api || (c.installed && c.loggedIn !== false)) return null;
-    return el("div", "note", c.installed ? "Claude er logget ud." : "Claude Code er ikke installeret.", row(btn(c.installed ? "Log ind" : "Hent Claude", () => api.claudeSetup(), "main"), btn("Tjek igen", () => api.claudeRecheck())));
+    return el("div", "note", c.installed ? "Claude er logget ud på denne pc. Tryk Log ind, og godkend i browseren. Beder vinduet om en kode, så sæt den ind der. Opgaven fortsætter selv bagefter." : "Claude Code er ikke installeret.", row(btn(c.installed ? "Log ind" : "Hent Claude", () => api.claudeSetup(), "main"), btn("Tjek igen", () => api.claudeRecheck())));
   }
 
   private grokSetup(): HTMLElement | null {
@@ -208,7 +208,7 @@ export class Hud {
     card.append(error);
     // The helper for this step may be missing: say so here, not after the click
     const need = engineFor(nextStep(d).run, d), missing = need === "grok" ? this.grokSetup() : this.setup();
-    if (missing && (fresh || this.statusOpen)) card.append(missing);
+    if (missing) card.append(missing);
     this.fill(this.head(d.title), card, this.advanced(d, more, api, id));
   }
 
@@ -250,7 +250,7 @@ export class Hud {
       return box;
     }
     if (answer) box.append(this.task(answer, more, api)); // what the helper wants you to see
-    box.append(el("p", "sub", "Næste skridt"), el("p", "", n.next));
+    box.append(el("p", "sub", "Næste skridt"), el("p", "", n.kind === "wait" && engineFor(n.run, d) === "claude" && this.setup() ? `Trin ${n.step} (${n.name}) venter på, at Claude er klar. Så fortsætter det selv.` : n.next));
     if (n.kind === "approve" && more.game) box.append(btn("Spil det først", () => api.play(id)));
     if (n.stormwatch.length) {
       // Stormwatch pre-flight: the flagged files, shown before the single action
@@ -259,7 +259,13 @@ export class Hud {
     } else if (d.progress?.stormwatch?.clean && d.progress.stormwatch.scannedFiles) box.append(el("p", "sub", "Stormwatch-kontrollen af spillets filer er grøn."));
     if (failed && !n.finished && n.kind !== "wait") {
       box.append(el("p", "sub", "Sidste forsøg gik ikke igennem."));
-      box.append(btn("Prøv igen", () => api.reroute({ taskId: failed.id, runner: failed.runner }).then(() => void this.drawDesk()), "main core"));
+      box.append(btn("Prøv igen", async () => {
+        // The step is written anew, so a retry gets the right folder and all the gates. The failed one is put away.
+        const r = failed.runner === "local_pc" ? await api.reroute({ taskId: failed.id, runner: "local_pc" }) : await api.createTask({ deskId: id, prompt: stepPrompt(d.project, n), runners: [engineFor(n.run, d)], pipeline: true });
+        if (!r.ok) { error.textContent = "Det gik ikke. Prøv igen."; return; }
+        if (failed.runner !== "local_pc") await api.seen(failed.id);
+        this.coreNote = this.sent(engineFor(n.run, d)); this.statusOpen = false; void this.drawDesk();
+      }, "main core"));
       return box;
     }
     if (n.action) {

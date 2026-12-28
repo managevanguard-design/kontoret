@@ -9,6 +9,7 @@ export default defineConfig({
   base: "./",
   publicDir: "public",
   define: {
+    __VERSION__: JSON.stringify((JSON.parse(fs.readFileSync("package.json", "utf8")) as { version: string }).version),
     __MODELS__: JSON.stringify(Object.fromEntries(list(models, /\.glb$/i).map((f) => [f, fs.statSync(path.join(models, f)).size]))),
     __SCREENS__: JSON.stringify(list("public/assets/screens", /\.(png|jpe?g|webp)$/i)),
   },

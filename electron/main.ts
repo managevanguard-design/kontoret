@@ -85,7 +85,10 @@ void app.whenReady().then(async () => {
   ipcMain.handle("kontoret:claude-setup", async () => {
     const bin = findClaude(cfg.claudeBin);
     if (!bin) await shell.openExternal("https://code.claude.com/docs/en/setup");
-    else await new Promise<void>((ok) => { const p = spawn(bin, ["auth", "login"], { env: claudeEnv(), stdio: "ignore" }); p.on("exit", () => ok()); p.on("error", () => ok()); });
+    else await new Promise<void>((ok) => { // In a window of its own: the login may ask for a code to be pasted
+      const p = process.platform === "win32"
+        ? spawn("cmd.exe", [`/d /s /c "start "Log ind" /wait "${bin}" auth login"`], { env: claudeEnv(), stdio: "ignore", windowsVerbatimArguments: true })
+        : spawn(bin, ["auth", "login"], { env: claudeEnv(), stdio: "ignore" }); p.on("exit", () => ok()); p.on("error", () => ok()); });
     await c.recheck();
   });
   ipcMain.handle("kontoret:claude-recheck", () => c.recheck());

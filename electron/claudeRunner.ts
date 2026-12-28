@@ -25,6 +25,8 @@ export interface RunResult {
   text: string;
   sessionId: string | null;
   cooldown: boolean;
+  /** The login on this computer has run out. The program itself may still say "logged in". */
+  loggedOut: boolean;
   resetsAt: string | null;
   stopped: boolean;
   lostSession: boolean;
@@ -50,6 +52,7 @@ export const RULES = `Du er medarbejder på Peters kontor og arbejder i projekte
 `;
 
 const LIMIT = /(usage|session|weekly) limit|limit reached|hit your .*limit|out of extra usage|rate.?limit|\b429\b/i;
+export const LOGGED_OUT = /failed to authenticate|authentication[_ ]error|claude auth login|please run \/login|not logged in|invalid api key|oauth token (has )?(expired|been revoked)|token has expired/i;
 /** Asked about every time: these cannot be undone, or they reach beyond the computer */
 const ALWAYS_ASK = /\b(rm|rmdir|del|erase|rd|Remove-Item|git\s+push|npm\s+publish|curl|wget|Invoke-WebRequest|iwr|irm|gh|scp|ssh|format|shutdown)\b/i;
 
@@ -239,9 +242,9 @@ export class ClaudeRun {
     this.ended = true;
     if (this.pending.length) { this.pending = []; this.h.onAskGone(); }
     const failed = !ok && !this.stopped;
-    const cooldown = failed && !outOfTurns && (this.limited || LIMIT.test(text));
+    const loggedOut = failed && !outOfTurns && LOGGED_OUT.test(text), cooldown = failed && !loggedOut && !outOfTurns && (this.limited || LIMIT.test(text));
     this.h.onDone({
-      ok, text, sessionId: this.session, cooldown, resetsAt: cooldown ? this.resetsAt ?? parseReset(text) : null, stopped: this.stopped,
+      ok, text, sessionId: this.session, cooldown, loggedOut, resetsAt: cooldown ? this.resetsAt ?? parseReset(text) : null, stopped: this.stopped,
       lostSession: failed && Boolean(this.o.sessionId) && /no conversation found/i.test(`${text}\n${this.err}`), outOfTurns,
     });
   }

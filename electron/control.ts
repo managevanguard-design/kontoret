@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { ACTIVE_FLOORS, BRIDGES, DESKS, FLOORS, deskById, floorId, type DeskDef, type Runner } from "../src/shared/registry";
 import { SCHEMA, clamp, topLamp, type Approval, type Capacity, type UsageState, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type Progress, type RunnerView, type Task } from "../src/shared/types";
-import { ClaudeRun, findClaude, loggedIn, splitReply, type RunResult } from "./claudeRunner";
+import { ClaudeRun, LOGGED_OUT, findClaude, loggedIn, splitReply, type RunResult } from "./claudeRunner";
 import { inside, listDir, readJson, writeAtomic, writeJson } from "./files";
 import { progressFor } from "./progress";
 import { audit, writeAudit } from "./guardianAudit";
@@ -28,7 +28,7 @@ export interface ControlHost {
   notify: (title: string, body: string) => void;
 }
 interface ExternalStatus { state?: string; summary?: string; updatedAt?: string; assets?: unknown; taskId?: string; lamp?: string; approval?: { required?: boolean; kind?: string; title?: string } }
-interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]> }
+interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]>; loggedOut: boolean }
 
 const OPEN: Task["status"][] = ["queued", "running", "waiting_owner", "cooldown_hold", "ready_approval"];
 const KINDS: ApprovalKind[] = ["publish", "pricing", "external_message", "spend"];
@@ -46,7 +46,7 @@ export class Control {
   private runs = new Map<string, ClaudeRun>();
   private ext = new Map<string, ExternalStatus>();
   private broken = new Set<string>();
-  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null, tries: 0, dropped: {} };
+  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null, tries: 0, dropped: {}, loggedOut: false };
   private grok: { capacity: Capacity; note: string; at: string } = { capacity: "green", note: "", at: "" };
   private lastUsage = "";
   private jobs = new Map<string, RunningJob>();
@@ -86,6 +86,8 @@ export class Control {
         // Nothing was running while the app was closed: pick the work up again
         if (t.runner === "claude" && (t.status === "running" || (t.status === "waiting_owner" && !t.unseen))) t.status = "queued";
         if (t.job && t.status === "running") Object.assign(t, { status: "failed", summary: "Afbrudt, da Kontoret blev lukket", unseen: true });
+        // Stopped by an old version because the login had run out: it waits for the login instead
+        if (t.runner === "claude" && t.status === "failed" && t.unseen && LOGGED_OUT.test(t.reply ?? "")) this.memory.loggedOut = true;
         this.tasks.push(t);
       }
     }
@@ -94,7 +96,8 @@ export class Control {
     this.bin = findClaude(this.cfg.claudeBin);
     this.look();
     this.save();
-    if (this.bin) void loggedIn(this.bin).then((v) => { this.login = v; this.save(); this.tick(); }); // the window does not wait for this
+    if (this.bin && this.memory.loggedOut) { this.login = false; this.save(); } // known from last time; "Log ind" or "Tjek igen" clears it
+    else if (this.bin) void loggedIn(this.bin).then((v) => { this.login = v; this.save(); this.tick(); }); // the window does not wait for this
     this.timer = setInterval(() => this.tick(), 20_000);
     this.tick();
   }
@@ -256,6 +259,7 @@ export class Control {
   async recheck(): Promise<void> {
     this.bin = findClaude(this.cfg.claudeBin);
     this.login = this.bin ? await loggedIn(this.bin) : null;
+    this.memory.loggedOut = false; this.remember();
     this.save(); this.tick();
   }
 
@@ -473,10 +477,15 @@ export class Control {
   }
 
   private finished(t: Task, desk: DeskDef, r: RunResult): void {
-    if (r.sessionId && !r.lostSession) this.memory.sessions[t.deskId] = r.sessionId;
+    if (r.sessionId && !r.lostSession && !r.loggedOut) this.memory.sessions[t.deskId] = r.sessionId;
     if (!r.ok && !r.stopped) this.memory.lastError = clamp(r.text, 200); else if (r.ok) Object.assign(this.memory, { lastError: null, tries: 0 });
     if (t.status === "cancelled") { /* the owner stopped it */ }
     else if (r.lostSession) { delete this.memory.sessions[t.deskId]; t.status = "queued"; }
+    else if (r.loggedOut) {
+      this.login = false; this.memory.loggedOut = true;
+      Object.assign(t, { status: "queued", sessionId: null, reply: undefined, unseen: false, summary: "Venter på, at du logger ind", updatedAt: now() });
+      this.host.notify("Claude er logget ud", "Log ind på bordet. Opgaven fortsætter selv bagefter.");
+    }
     else if (r.cooldown) {
       this.memory.cooldownSince ??= now(); this.memory.resetsAt = r.resetsAt; this.memory.retryAt = r.resetsAt ? sleepUntil(r.resetsAt) : Date.now() + Math.min(20, 2 ** this.memory.tries++) * RETRY; // unknown: 15 min, 30, 60 … 5 hours
       for (const q of this.tasks) if (q.runner === "claude" && (q === t || q.status === "queued")) Object.assign(q, { status: "cooldown_hold", holdReason: "cooldown", summary: clamp(withoutMark(q.prompt)), reply: undefined, updatedAt: now() });

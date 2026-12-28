@@ -156,6 +156,23 @@ assert.equal(c.detail("nf_stormwatch").tasks[0].summary, "Alt er grønt. Næste:
   console.log("Stormwatch-scanner og animationsspec: bestået");
 }
 
+// The login has run out while the program still says "logged in": the task waits and carries on after a new login
+if (process.platform !== "win32") {
+  const bin = path.join(dir, "claude"), ok = path.join(dir, "logget-ind"), W = path.join(dir, "auth");
+  fs.writeFileSync(bin, `#!${process.execPath}
+const fs = require("fs"); if (process.argv[2] === "auth") process.exit(0);
+const good = fs.existsSync(${JSON.stringify(ok)});
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: !good, session_id: "s", result: good ? "Klar" : "Failed to authenticate: this login reached its time limit and cannot be renewed. Run \`claude auth login\` to sign in again" }));
+process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`, { mode: 0o755 });
+  const cfg = { grokWebhookUrl: "", grokWebhookSecret: "", driveSyncRoot: "", gamesRoot: "", projectWorkspaces: {}, claudeBin: bin, claudeMaxTurns: 5 }, host = { emit() {}, notify() {}, async openPath() {} };
+  let k = new Control(W, cfg, host); await k.start(); await wait(300);
+  const id = k.create("nf_hyperdome", "Lav idéen", ["claude"]).taskIds[0]; await wait(900);
+  const at = () => k.detail("nf_hyperdome").tasks.find((t) => t.id === id);
+  assert.equal(at().status, "queued"); assert.equal(k.state().claude.loggedIn, false); assert.equal(at().reply, undefined);
+  k.stop(); k = new Control(W, cfg, host); await k.start(); await wait(500); assert.equal(k.state().claude.loggedIn, false, "husker det efter genstart"); assert.equal(at().status, "queued");
+  fs.writeFileSync(ok, ""); await k.recheck(); await wait(900); assert.equal(at().status, "done"); assert.equal(k.state().claude.loggedIn, true); k.stop();
+}
+
 const old = [{ ...a, status: "waiting_owner", updatedAt: new Date(Date.now() - 80 * 3600e3).toISOString() }];
 assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] })).map((f) => f.code).join(), "DRIFT,BLOCKED");
 c.stop(); assert.ok(JSON.parse(fs.readFileSync(path.join(root, "kontoret-state.json"))).revision > 0);
