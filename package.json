@@ -1,7 +1,7 @@
 {
   "name": "kontoret",
   "productName": "Kontoret",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "Kontoret 3D — lokal Electron-app for Etage 0 (Garage & Lobby) og Etage 1 (Night Ferry Games).",
   "author": "Kontoret",
   "private": true,
@@ -14,7 +14,7 @@
     "electron:dev": "node scripts/electron-dev.mjs",
     "build:win": "npm run build && electron-builder --win nsis portable --x64",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p electron/tsconfig.json",
-    "test": "node scripts/test-control.mjs"
+    "test": "node scripts/test-control.mjs && node scripts/test-pipeline.mjs"
   },
   "build": {
     "appId": "design.vanguard.kontoret",

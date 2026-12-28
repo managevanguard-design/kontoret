@@ -1,0 +1,94 @@
+// One game through all nine steps, exactly as the desk card does it, with a stand-in for Claude: npm test
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "kontoret pipeline ø-"))), out = path.join(dir, "t.mjs"), win = process.platform === "win32";
+await build({ stdin: { contents: 'export * from "./electron/control";export * from "./src/shared/gamestart";export * from "./src/shared/pipelineOrchestrator";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
+const fake = path.resolve("scripts/fake-claude.cjs"), bin = path.join(dir, win ? "claude.exe" : "claude"), log = path.join(dir, "log.txt"), modeFile = path.join(dir, "mode.txt");
+if (win) { // a real .exe is needed: a small one is made with the C# compiler that is part of Windows
+  const cs = path.join(dir, "l.cs");
+  fs.writeFileSync(cs, `using System;using System.Diagnostics;using System.Linq;class P{static int Main(string[] a){var i=new ProcessStartInfo(@"${process.execPath}","\\"${fake.replace(/\\/g, "\\\\")}\\" "+string.Join(" ",a.Select(x=>"\\""+x+"\\"")));i.UseShellExecute=false;var p=Process.Start(i);p.WaitForExit();return p.ExitCode;}}`);
+  execFileSync(path.join(process.env.WINDIR, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), ["/nologo", "/r:System.Core.dll", `/out:${bin}`, cs], { stdio: "inherit" });
+} else { fs.writeFileSync(bin, `#!${process.execPath}\nrequire(${JSON.stringify(fake)})\n`); fs.chmodSync(bin, 0o755); }
+Object.assign(process.env, { KONTORET_TEST: "1", FAKE_LOG: log, FAKE_MODE: modeFile, NF_PANEL: "18790", LOCALAPPDATA: dir });
+const { Control, nextStep, stepPrompt, engineFor, neverStarted, replyPrompt } = await import(pathToFileURL(out));
+
+const prod = path.join(dir, "pf-studio", "produktion"), root = path.join(dir, "ws"), game = path.join(prod, "hyperdome"), id = "nf_hyperdome";
+fs.mkdirSync(path.join(prod, "VAERKSTED"), { recursive: true }); fs.mkdirSync(path.join(dir, "NightFerry")); fs.writeFileSync(path.join(dir, "NightFerry/noegle.txt"), "abc");
+fs.writeFileSync(path.join(prod, "VAERKSTED/vaerksted.py"), ""); fs.writeFileSync(path.join(prod, "VAERKSTED/studie.json"), '{"spil":[]}');
+const cfg = { grokWebhookUrl: "", grokWebhookSecret: "", claudeBin: bin, claudeMaxTurns: 60, driveSyncRoot: "", autoHandoffToClaude: false, projectWorkspaces: {}, gamesRoot: prod, usageDir: "" };
+const urls = [], host = { emit() {}, openPath: async () => "", notify() {}, openUrl: async (u) => urls.push(u) };
+let c = new Control(root, cfg, host); await c.start();
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms)), desk = () => c.state().desks[id], runs = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+const until = async (what, f, ms = 15000) => { await wait(200); /* the window hears of a change a moment later */ for (const t = Date.now(); Date.now() - t < ms; await wait(40)) if (f()) return; assert.fail(`${what}: ${JSON.stringify(desk())}`); };
+/** What the one button does */
+const press = async () => { await wait(200); return pressNow(); };
+const pressNow = () => { const d = desk(), n = nextStep(d); return c.create(id, stepPrompt(d.project, n, neverStarted(d)), [engineFor(n.run, d)], { pipeline: true }); };
+const settled = (step) => until(`trin ${step} venter`, () => { const n = nextStep(desk()); return n.kind === "approve" && n.step === step; });
+const mode = (m) => fs.writeFileSync(modeFile, m);
+await until("login", () => c.state().claude.loggedIn);
+
+// Step 1: starts by itself, then waits, and cannot be run again by mistake
+assert.equal(neverStarted(desk()), true); await wait(200); assert.equal(pressNow().ok, true); assert.equal(pressNow().ok, false); // a double click
+await settled(1);
+assert.equal(path.resolve(runs()[0].cwd).toLowerCase(), path.resolve(game).toLowerCase()); assert.equal(runs()[0].turns, "200");
+assert.equal(nextStep(desk()).action, "Godkend og fortsæt"); assert.equal(neverStarted(desk()), false);
+assert.match(c.detail(id).tasks[0].needs, /undertitlen/);
+const again = c.create(id, stepPrompt("Hyperdome", { ...nextStep(desk()), kind: "run", run: 1, step: 1 }), ["claude"], { pipeline: true });
+assert.deepEqual([again.ok, again.error], [false, "Trin 1 er lavet og venter på dit ja"]); assert.equal(runs().length, 1);
+// The owner's answer goes back to the same step, and the step waits again
+assert.equal(c.create(id, replyPrompt("Hyperdome", 1, "Kun Hyperdome"), ["claude"]).ok, true);
+await until("svar", () => runs().length === 2 && !desk().activeTaskIds.length); await settled(1); assert.equal(runs()[1].reply, true);
+
+// Step 2 stops along the way in the three ways it can: a fault, too many turns, and several questions
+mode("fail"); assert.equal((await press()).ok, true); const idle = () => !desk().activeTaskIds.length; await until("fejl", () => idle() && c.detail(id).tasks[0].status === "failed");
+assert.deepEqual([nextStep(desk()).kind, nextStep(desk()).run], ["run", 2]); // the yes to step 1 is not lost
+mode("turns"); assert.equal((await press()).ok, true); await until("loft", () => idle() && /Nåede ikke/.test(c.detail(id).tasks[0].summary)); assert.equal(nextStep(desk()).run, 2);
+mode("questions"); assert.equal((await press()).ok, true); const ask = () => Object.values(c.detail(id).asks)[0], tid = () => Object.keys(c.detail(id).asks)[0];
+await until("spørgsmål", () => ask()?.title === "Farve?"); const first = ask().id; c.answer(tid(), first, { yes: true, choice: "Blå" });
+await until("næste spørgsmål", () => ask()?.title === "Navn?"); assert.equal(c.answer(tid(), first, { yes: true, choice: "Blå" }).ok, false);
+c.answer(tid(), ask().id, { yes: true, choice: "Dome" }); await settled(2); mode("");
+assert.deepEqual(runs().at(-1).answers, { "Farve?": "Blå", "Navn?": "Dome" });
+
+// Step 3 is Grok's: the message says where to deliver and how to say that it is done
+assert.equal((await press()).ok, true); const gt = c.detail(id).tasks[0]; assert.equal(gt.runner, "grok"); await until("Grok i gang", () => nextStep(desk()).kind === "wait");
+await until("udbakke", () => fs.existsSync(path.join(root, "grok-bridge/outbox", `${gt.id}.json`)));
+assert.ok(c.grokText(gt.id).includes(gt.id) && c.grokText(gt.id).includes(game) && !c.grokText(gt.id).includes("KONTORET-PIPELINE"));
+const gd = path.join(root, "grok-bridge", id); fs.mkdirSync(gd, { recursive: true }); fs.writeFileSync(path.join(gd, "ikon.svg"), "<svg/>");
+fs.writeFileSync(path.join(gd, "status.json"), JSON.stringify({ taskId: gt.id, state: "done", summary: "Pakken er klar", updatedAt: new Date(Date.now() + 1000).toISOString(), assets: ["ikon.svg"] })); c.onFile("grok", path.join(gd, "status.json"));
+await settled(3); assert.equal(c.detail(id).grokFiles.length, 1);
+
+// 4, 5 and 6, with Kontoret closed and opened in between: nothing is forgotten
+assert.equal((await press()).ok, true); await settled(4);
+c.stop(); c = new Control(root, cfg, host); await c.start(); await until("login", () => c.state().claude.loggedIn); await settled(4);
+mode("nofile"); assert.equal((await press()).ok, true); await settled(5); mode(""); // built, though the file was forgotten
+assert.equal((await press()).ok, true); await settled(6);
+
+// 7 and 8 run in the workshop. Red points that belong to step 8 do not stop the maths.
+fs.writeFileSync(path.join(prod, "VAERKSTED/studie.json"), JSON.stringify({ spil: [{ id: "pf_020_hyperdome", navn: "Hyperdome", mappe: "../hyperdome", flueben: ["ide"] }] }));
+const rep = path.join(prod, "VAERKSTED/rapporter/pf_020_hyperdome"); fs.mkdirSync(rep, { recursive: true });
+let bad = ["Forside"], started = 0, polls = 0;
+const shop = http.createServer((q, r) => { q.resume().on("end", () => {
+  if (q.method === "POST") { started++; polls = 0; fs.writeFileSync(path.join(rep, "status.json"), JSON.stringify({ punkter: { RTP: { g: "Matematik", ok: true }, Forside: { g: "Upload", ok: !bad.length } } })); return r.end('{"ok":true}'); }
+  r.end(JSON.stringify({ spil: [{ id: "pf_020_hyperdome", daarlige: bad.map((navn) => ({ navn })), naeste: null }], job: started ? { koerer: ++polls < 2, spil: "pf_020_hyperdome", nu: 0, trin: [{ navn: "Alt", status: bad.length ? "fejl" : "ok", tekst: "" }] } : null }));
+}); }).listen(18790, "127.0.0.1");
+assert.deepEqual(await c.openWorkshop(id), { ok: true }); assert.deepEqual(urls, ["http://127.0.0.1:18790/"]);
+assert.equal((await press()).ok, true); assert.equal(c.detail(id).tasks[0].runner, "local_pc"); await until("trin 7", () => !desk().activeTaskIds.length, 30000);
+console.log("trin 7:", c.detail(id).tasks[0].status, "|", c.detail(id).tasks[0].summary); await settled(7);
+assert.equal((await press()).ok, true); await until("trin 8 rød", () => idle() && c.detail(id).tasks[0].status === "failed", 30000); assert.equal(nextStep(desk()).step, 8);
+bad = []; assert.equal((await press()).ok, true); await settled(8);
+
+// 9: blocked while a gradient is left, repaired, built, and finished only when the owner says it is sent
+fs.writeFileSync(path.join(game, "spil.css"), ".knap { background: linear-gradient(red, blue); }\n");
+assert.equal((await press()).ok, true); await until("blokeret", () => nextStep(desk()).blocked && !desk().activeTaskIds.length, 30000);
+assert.equal((await press()).ok, true); await settled(9); assert.equal(runs().at(-1).repair, true);
+assert.equal(nextStep(desk()).finished, false); assert.equal(c.submitted(id).ok, true); await wait(200); assert.equal(nextStep(desk()).finished, true); assert.equal(desk().progress.pct, 100);
+c.stop(); shop.close(); await wait(200); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+console.log("Pipelinen: alle ni trin fra start til indsendt: bestået"); process.exit(0);

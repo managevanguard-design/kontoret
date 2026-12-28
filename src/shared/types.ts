@@ -43,6 +43,8 @@ export interface Task {
   summary: string;
   /** The runner's last full answer, shown only when it is opened */
   reply?: string;
+  /** The question to the owner in full, when the runner ended with one */
+  needs?: string;
   /** A finished delivery the owner has not looked at yet */
   unseen?: boolean;
   /** The owner marked it as urgent: only then may Claude's work be offered to Grok */
@@ -152,7 +154,7 @@ export interface KontoretState {
 }
 
 /** What a desk card shows on top of the state file */
-export interface DeskDetail { tasks: Task[]; asks: Record<string, Ask>; grokFiles: string[]; jobs: LocalJob[]; /** There is a finished page to play */ game: boolean }
+export interface DeskDetail { tasks: Task[]; asks: Record<string, Ask>; grokFiles: string[]; jobs: LocalJob[]; /** There is a finished page to play */ game: boolean; /** The workshop is on this computer */ workshop: boolean }
 
 const RANK: Record<Lamp, number> = { soft_white: 3, amber_pulse: 2, warm: 1, off: 0 };
 export const topLamp = (l: Lamp[]): Lamp => l.reduce<Lamp>((a, b) => (RANK[b] > RANK[a] ? b : a), "off");

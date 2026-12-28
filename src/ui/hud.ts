@@ -4,6 +4,7 @@ import { heavyForGrok, jobFor, route } from "../shared/router";
 import { STEPS, type Ask, type Capacity, type DeskDetail, type DeskView, type Finding, type KontoretState, type Lamp, type Progress, type Task } from "../shared/types";
 import type { KontoretNative } from "../vite-env";
 import { assetUrl } from "../engine/assets";
+import { currentStep, replyPrompt } from "../shared/pipelineOrchestrator";
 import { engineFor, isGame, markGameStarted, neverStarted, nextStep, stepPrompt, stormwatchStatus } from "../shared/gamestart";
 
 type Pill = Runner | "both";
@@ -81,9 +82,9 @@ export class Hud {
   private head(title: string, ...more: (Node | string | null)[]): HTMLElement { return el("header", "", el("h2", "", title), ...more.filter((m): m is Node | string => Boolean(m)), btn("Luk", () => this.close(), "quiet")); }
   /** Redraws without taking the cursor out of the text field */
   private fill(...kids: Node[]): void {
-    const a = document.activeElement as HTMLTextAreaElement | null, typing = a?.tagName === "TEXTAREA" && this.panel.contains(a), at = typing ? [a!.selectionStart, a!.selectionEnd] : null, top = this.panel.scrollTop;
+    const a = document.activeElement as HTMLTextAreaElement | null, typing = a?.tagName === "TEXTAREA" && this.panel.contains(a), nth = typing ? [...this.panel.querySelectorAll("textarea")].indexOf(a!) : 0, at = typing ? [a!.selectionStart, a!.selectionEnd] : null, top = this.panel.scrollTop;
     this.panel.replaceChildren(...kids); this.panel.scrollTop = top;
-    if (at) { const t = this.panel.querySelector("textarea"); t?.focus(); t?.setSelectionRange(at[0], at[1]); }
+    if (at) { const t = this.panel.querySelectorAll("textarea")[nth]; t?.focus(); t?.setSelectionRange(at[0], at[1]); }
   }
 
   /* ---------- desk card ---------- */
@@ -251,24 +252,49 @@ export class Hud {
     }
     if (answer) box.append(this.task(answer, more, api)); // what the helper wants you to see
     box.append(el("p", "sub", "Næste skridt"), el("p", "", n.kind === "wait" && engineFor(n.run, d) === "claude" && this.setup() ? `Trin ${n.step} (${n.name}) venter på, at Claude er klar. Så fortsætter det selv.` : n.next));
+    const told = (r: { ok: boolean; error?: string }, ok: string) => { if (r.ok) { this.coreNote = ok; this.statusOpen = false; void this.drawDesk(); } else error.textContent = r.error ?? "Det gik ikke. Prøv igen."; };
+    // The step on the table: with approve that is the built one, whose question the owner answers here
+    const at = currentStep(d.progress), last = more.tasks.find((t) => t.runner !== "local_pc" && t.status === "done" && t.reply);
+    if (n.kind === "approve" && last?.needs) box.append(el("p", "", last.needs));
+    if (n.kind === "approve" && last && last !== answer) box.append(this.task(last, more, api));
+    if (more.workshop && (at === 1 || at === 8 || at === 9) && n.kind !== "wait") {
+      const w = btn(at === 1 ? "Åbn Idélab" : "Åbn værkstedet", async () => { w.disabled = true; w.textContent = "Åbner …"; const r = await api.openWorkshop(id); w.disabled = false; w.textContent = at === 1 ? "Åbn Idélab" : "Åbn værkstedet"; if (!r.ok) error.textContent = r.error ?? "Værkstedet kunne ikke åbnes."; });
+      box.append(w);
+    }
+    // Grok cannot always say that it is done, or be reached at all
+    const grok = more.tasks.find((t) => t.runner === "grok" && ["queued", "running"].includes(t.status));
+    if (n.kind === "wait" && grok) {
+      box.append(row(btn("Kopiér beskeden til Grok", () => api.grokCopy(grok.id).then((r) => { if (r.ok) error.textContent = "Kopieret. Sæt den ind hos Grok."; })), btn("Grok har leveret", () => api.grokDone(grok.id).then(() => void this.drawDesk()), "quiet")));
+    }
     if (n.kind === "approve" && more.game) box.append(btn("Spil det først", () => api.play(id)));
     if (n.stormwatch.length) {
       // Stormwatch pre-flight: the flagged files, shown before the single action
       box.append(el("p", n.blocked ? "error" : "sub", n.blocked ? "Stormwatch-kontrollen blokerer trin 9 (Indsendelse):" : `Stormwatch-kontrollen har fundet ${n.stormwatch.length} fejl, som skal rettes før trin 9:`));
       box.append(el("ul", "stormwatch", ...stormwatchStatus(n).map((t) => el("li", "sub", t))));
     } else if (d.progress?.stormwatch?.clean && d.progress.stormwatch.scannedFiles) box.append(el("p", "sub", "Stormwatch-kontrollen af spillets filer er grøn."));
-    if (failed && !n.finished && n.kind !== "wait") {
+    if (failed && !n.finished && n.kind !== "wait" && n.kind !== "approve" && n.kind !== "missing") {
       box.append(el("p", "sub", "Sidste forsøg gik ikke igennem."));
       box.append(btn("Prøv igen", async () => {
         // The step is written anew, so a retry gets the right folder and all the gates. The failed one is put away.
         const r = failed.runner === "local_pc" ? await api.reroute({ taskId: failed.id, runner: "local_pc" }) : await api.createTask({ deskId: id, prompt: stepPrompt(d.project, n), runners: [engineFor(n.run, d)], pipeline: true });
-        if (!r.ok) { error.textContent = "Det gik ikke. Prøv igen."; return; }
+        if (!r.ok) { error.textContent = ("error" in r && typeof r.error === "string" && r.error) || "Det gik ikke. Prøv igen."; return; }
         if (failed.runner !== "local_pc") await api.seen(failed.id);
         this.coreNote = this.sent(engineFor(n.run, d)); this.statusOpen = false; void this.drawDesk();
       }, "main core"));
       return box;
     }
-    if (n.action) {
+    if (n.kind === "approve") {
+      const key = id + ":svar", input = el("textarea"); input.placeholder = "Svar, eller skriv, hvad der skal ændres"; input.rows = 2; input.maxLength = 4000; input.value = this.draft.get(key) ?? "";
+      input.setAttribute("aria-label", "Svar på trinnet"); input.oninput = () => this.draft.set(key, input.value);
+      box.append(input, btn("Send svar", async () => {
+        if (!input.value.trim()) { error.textContent = "Skriv et svar først."; return; }
+        const who: Runner = engineFor(at, d) === "grok" ? "grok" : "claude", r = await api.createTask({ deskId: id, prompt: replyPrompt(d.project, at, input.value), runners: [who] });
+        if (r.ok) this.draft.delete(key);
+        told(r, "Svaret er sendt. " + this.sent(who));
+      }));
+    }
+    if (n.kind === "approve" && at === 9) box.append(btn("Jeg har sendt spillet ind", () => api.submitted(id).then((r) => told(r, "Noteret.")), "main core"));
+    else if (n.action) {
       const go = btn(n.action, async () => {
         go.disabled = true;
         const r = await api.createTask({ deskId: id, prompt: stepPrompt(d.project, n), runners: [engineFor(n.run, d)], pipeline: true });

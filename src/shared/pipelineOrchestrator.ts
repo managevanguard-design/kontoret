@@ -23,6 +23,14 @@ export const markedStep = (prompt: string): number | null => {
   return m ? Number(m[1]) : null;
 };
 
+/** The step the owner said yes to in this text, or 0 */
+export const approvedIn = (prompt: string): number => Number(/^Peter har godkendt trin (\d) i /m.exec(withoutMark(prompt))?.[1] ?? 0);
+/** Repairs before step 9. They are not step 9 itself. */
+export const isRepair = (prompt: string): boolean => /^Ret Stormwatch-fejlene i /.test(withoutMark(prompt));
+/** The owner's answer or wish about a step, sent back to the one who made it */
+export const replyPrompt = (project: string, step: number, text: string): string =>
+  [pipelineMark(step), `Peter svarer om trin ${step}: ${pipelineStep(step).name} i ${project}:`, "", text.trim(), "", `Ret det, svaret kræver, og opdatér TRIN_${step}.md. Gå ikke videre til næste trin. Stop igen ved porten, og sig kort, hvad Peter skal se.`].join("\n");
+
 export interface PipelineStep {
   step: number;
   name: string;

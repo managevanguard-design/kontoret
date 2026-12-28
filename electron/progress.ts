@@ -8,10 +8,20 @@ import { listDir, readJson } from "./files";
 const TICK: Record<string, number> = { ide: 1, prototype: 2, stil: 3, kerne: 4, grafik: 5, lyd: 6, matematik: 7, telefon: 8, sendt: 9 };
 interface Studio { spil?: { id: string; navn?: string; flueben?: string[]; note?: string; pause?: boolean }[] }
 interface Report { flueben?: string[] | null; punkter?: Record<string, { g?: string; ok?: boolean | null }> }
-const text = (f: string, n = 1500): string => { try { return fs.readFileSync(f, "utf8").slice(0, n); } catch { return ""; } };
+
+/** The maths points in the workshop's newest report are all green */
+export function mathsGreen(d: DeskDef, roots: string[], since: number): boolean {
+  for (const r of roots) {
+    const g = readJson<Studio>(path.join(r, "VAERKSTED", "studie.json"))?.spil?.find((x) => d.match?.test(x.id) || d.match?.test(x.navn ?? ""));
+    if (!g) continue;
+    const f = path.join(r, "VAERKSTED", "rapporter", path.basename(g.id), "status.json"), p = Object.values(readJson<Report>(f)?.punkter ?? {}).filter((x) => x.g === "Matematik");
+    return p.length > 0 && p.every((x) => x.ok === true) && (fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= since;
+  }
+  return false;
+}
 
 /** How far a game is, read from its own files. A step counts only when its gate is passed, so the step being worked on is not counted. */
-export function progressFor(d: DeskDef, dir: string | null, roots: string[]): Progress | null {
+export function progressFor(d: DeskDef, dir: string | null, roots: string[], own: { passed?: number; built?: number } = {}): Progress | null {
   if (!d.match) return null;
   let entry: NonNullable<Studio["spil"]>[number] | undefined, report: Report | null = null;
   for (const r of roots) {
@@ -26,17 +36,18 @@ export function progressFor(d: DeskDef, dir: string | null, roots: string[]): Pr
   if (report?.punkter?.["Spillet kan bygges"]?.ok === true) done.add(4);
   // TRIN_4.md or TRIN_1_3.md: that step has been built, and its gate waits for the owner
   const files = names.flatMap((n) => { const m = /^TRIN_(\d)(?:_(\d))?\.md$/i.exec(n); return m ? [{ n, step: Number(m[2] ?? m[1]) }] : []; }).sort((a, b) => b.step - a.step), top = files[0];
-  let waits = false;
+  const passed = own.passed ?? 0, built = Math.max(top?.step ?? 0, own.built ?? 0);
   if (top) {
     for (let i = 1; i <= 9; i++) if (i < top.step) done.add(i); else done.delete(i);
-    waits = /venter på/i.test(text(path.join(dir!, top.n))) || new RegExp(`trin ${top.step}[^*]{0,160}venter på`, "i").test(text(path.join(dir!, "START_HER.md")));
   } else if (!done.size) { // only folders to go by
     if (has(/^(START_HER\.md|design)$/i)) done.add(1);
     if (has(/^(matematik|math|1_math)$/i)) done.add(2);
     if (has(/^(grafik|design)$/i) || listDir(path.join(dir!, "assets")).length) done.add(3); // an empty assets folder is only a start
     if (has(/^(frontend|2_frontend)$/i)) done.add(4);
   }
+  for (let i = 1; i <= 9; i++) if (i < built || i <= passed) done.add(i); // what the owner has said yes to in Kontoret
   let step = 1; while (step < 9 && done.has(step)) step++;
+  const waits = built === step && !done.has(step); // built, so only the owner can move it on
   return { step, name: STEPS[step - 1], done: [...done].sort((a, b) => a - b), pct: Math.round((done.size / 9) * 100), waits, note: clamp(entry?.note ?? "", 90), paused: entry?.pause === true, stormwatch: scanStormwatch(dir) };
 }
 

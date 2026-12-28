@@ -28,7 +28,7 @@ export function readyToStart(d: DeskView | undefined): boolean {
  */
 export function neverStarted(d: DeskView | undefined): boolean {
   if (!readyToStart(d) || !d) return false;
-  if (gameStarted(d.id)) return false;
+  if (gameStarted(d.id) || d.progress?.waits || (d.progress?.step ?? 1) > 1) return false;
   return !(d.activeTaskIds?.length);
 }
 /** Core loop, state 2: the game is in production (started here, running, paused, or has passed gates) */
@@ -77,7 +77,7 @@ function baseNextStep(d: DeskView): Omit<NextStep, "monitor" | "stormwatch" | "b
   // Known by the workshop, but its files are somewhere else: starting here would build it again from nothing
   if (p && done.size && p.stormwatch === null) return { step, name, finished: false, phase, next: "Spillets mappe ligger ikke i produktion. Flyt den dertil, så kan næste trin starte.", action: null, kind: "missing" };
   if (p?.paused) return { step, name, finished: false, phase: phase + " · sat på pause", next: `Produktionen er sat på pause. Næste skridt er at fortsætte med trin ${step}: ${name}.`, action: "Fortsæt produktionen", kind: "run" };
-  if (p?.waits) return { step, name, finished: false, phase, next: `Trin ${step} (${name}) er lavet og venter på dit ja${step < 9 ? `. Derefter starter trin ${step + 1}: ${pipelineStep(step + 1).name}` : ". Kun du sender spillet ind"}.`, action: step < 9 ? "Godkend og fortsæt" : null, kind: "approve" };
+  if (p?.waits) return { step, name, finished: false, phase, next: `Trin ${step} (${name}) er lavet og venter på dit ja${step < 9 ? `. Derefter starter trin ${step + 1}: ${pipelineStep(step + 1).name}` : ". Kun du sender spillet ind"}.`, action: step < 9 ? "Godkend og fortsæt" : "Jeg har sendt spillet ind", kind: "approve" };
   return { step, name, finished: false, phase, next: `Næste skridt er trin ${step}: ${name}. ${STEP_PLAIN[step - 1]}`, action: step === 1 && !done.size && !p ? "Start trin 1" : "Kør næste skridt", kind: "run" };
 }
 

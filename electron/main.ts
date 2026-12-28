@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, net, Notification, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -63,6 +63,7 @@ void app.whenReady().then(async () => {
   control = new Control(root, cfg, {
     emit: (s) => emit("kontoret:state", s),
     openPath: (p) => shell.openPath(p),
+    openUrl: (u) => (/^http:\/\/127\.0\.0\.1:\d+\/$/.test(u) ? shell.openExternal(u) : Promise.resolve()), // only the workshop on this computer
     notify: (title, body) => { if (!win.isFocused() && Notification.isSupported()) new Notification({ title, body, silent: true }).show(); },
   });
   const c = control, str = (v: unknown, n = 200) => (typeof v === "string" ? v.slice(0, n) : "");
@@ -94,6 +95,10 @@ void app.whenReady().then(async () => {
   ipcMain.handle("kontoret:claude-recheck", () => c.recheck());
 
   ipcMain.handle("kontoret:play", (_e, d) => c.play(str(d)));
+  ipcMain.handle("kontoret:submitted", (_e, d) => c.submitted(str(d)));
+  ipcMain.handle("kontoret:grok-done", (_e, t) => c.grokDone(str(t)));
+  ipcMain.handle("kontoret:grok-copy", (_e, t) => { const x = c.grokText(str(t)); if (x) clipboard.writeText(x); return { ok: Boolean(x) }; });
+  ipcMain.handle("kontoret:workshop", (_e, d) => c.openWorkshop(str(d)));
   ipcMain.handle("kontoret:config-open", async () => {
     const file = path.join(root, "kontoret.config.json");
     if (!fs.existsSync(file)) fs.copyFileSync(path.resolve(here, "..", "kontoret.config.example.json"), file);

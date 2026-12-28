@@ -5,10 +5,10 @@ import { ACTIVE_FLOORS, BRIDGES, DESKS, FLOORS, deskById, floorId, type DeskDef,
 import { SCHEMA, clamp, topLamp, type Approval, type Capacity, type UsageState, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type Progress, type RunnerView, type Task } from "../src/shared/types";
 import { ClaudeRun, LOGGED_OUT, findClaude, loggedIn, splitReply, type RunResult } from "./claudeRunner";
 import { inside, listDir, readJson, writeAtomic, writeJson } from "./files";
-import { progressFor } from "./progress";
+import { mathsGreen, progressFor } from "./progress";
 import { audit, writeAudit } from "./guardianAudit";
-import { jobsFor, runJob, stopJobs, type RunningJob } from "./localJobs";
-import { CLAUDE_ONE_PASS, engineFor, markedStep, pipelineStep, withoutMark } from "../src/shared/pipelineOrchestrator";
+import { jobsFor, openWorkshop, runJob, stopJobs, workshopIn, type RunningJob } from "./localJobs";
+import { CLAUDE_ONE_PASS, approvedIn, engineFor, isRepair, markedStep, pipelineStep, withoutMark } from "../src/shared/pipelineOrchestrator";
 
 export interface ControlConfig {
   grokWebhookUrl: string;
@@ -26,17 +26,20 @@ export interface ControlHost {
   emit: (state: KontoretState) => void;
   openPath: (p: string) => Promise<unknown>;
   notify: (title: string, body: string) => void;
+  openUrl?: (url: string) => Promise<unknown>;
 }
 interface ExternalStatus { state?: string; summary?: string; updatedAt?: string; assets?: unknown; taskId?: string; lamp?: string; approval?: { required?: boolean; kind?: string; title?: string } }
-interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]>; loggedOut: boolean }
+interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]>; loggedOut: boolean; /** Per desk: the last step the owner said yes to, and the last step that was built */ passed: Record<string, number>; built: Record<string, number> }
 
 const OPEN: Task["status"][] = ["queued", "running", "waiting_owner", "cooldown_hold", "ready_approval"];
 const KINDS: ApprovalKind[] = ["publish", "pricing", "external_message", "spend"];
 const GROK_WORK = /research|undersøg|find|tekst|seo|analyse|brief|billede|visual|grafik|asset|symbol|plakat|mockup|render|qa/i;
 const NOT_GROK = /build|byg|git|commit|test|kode|refaktor|exe|matematik/i;
-const FILES = /\.(png|jpe?g|webp|glb|pdf|md|json)$/i;
+const FILES = /\.(png|jpe?g|webp|glb|pdf|md|json|svg|gif|zip|webm|mp4|wav|ogg|m4a|woff2|txt)$/i;
 const RETRY = 15 * 60_000;
 const now = () => new Date().toISOString();
+/** What a task is called on the cards: a pipeline step by its name, everything else by its first words */
+const titleOf = (prompt: string): string => { const n = markedStep(prompt); return n ? clamp(isRepair(prompt) ? "Retter Stormwatch-fejl" : `Trin ${n} · ${pipelineStep(n).name}`) : clamp(prompt); };
 const sleepUntil = (iso: string | null) => (iso ? Date.parse(iso) + 30_000 : Date.now() + RETRY);
 
 /** The only writer of kontoret-state.json and tasks.json. Knows nothing about Electron, so it can be tested alone. */
@@ -46,7 +49,7 @@ export class Control {
   private runs = new Map<string, ClaudeRun>();
   private ext = new Map<string, ExternalStatus>();
   private broken = new Set<string>();
-  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null, tries: 0, dropped: {}, loggedOut: false };
+  private memory: Memory = { sessions: {}, always: {}, lastVisitAt: null, findings: 0, cooldownSince: null, resetsAt: null, retryAt: 0, runDay: "", runs: 0, lastError: null, tries: 0, dropped: {}, loggedOut: false, passed: {}, built: {} };
   private grok: { capacity: Capacity; note: string; at: string } = { capacity: "green", note: "", at: "" };
   private lastUsage = "";
   private jobs = new Map<string, RunningJob>();
@@ -88,6 +91,8 @@ export class Control {
         if (t.job && t.status === "running") Object.assign(t, { status: "failed", summary: "Afbrudt, da Kontoret blev lukket", unseen: true });
         // Stopped by an old version because the login had run out: it waits for the login instead
         if (t.runner === "claude" && t.status === "failed" && t.unseen && LOGGED_OUT.test(t.reply ?? "")) this.memory.loggedOut = true;
+        // A yes given before Kontoret began to remember them
+        const yes = approvedIn(t.prompt); if (yes > (this.memory.passed[t.deskId] ?? 0)) this.memory.passed[t.deskId] = yes;
         this.tasks.push(t);
       }
     }
@@ -119,6 +124,11 @@ export class Control {
     // Pipeline steps from "Start produktion" / "Aktuel status": the orchestrator picks the helper and enforces the standards
     const step = more.pipeline ? markedStep(text) : null;
     if (step && desk.floor === 1) {
+      if (this.tasks.some((t) => t.deskId === deskId && OPEN.includes(t.status) && markedStep(t.prompt) !== null)) return { ok: false, taskIds: [], error: "Der arbejdes allerede på et trin her" };
+      this.look();
+      const p = this.progress.get(deskId), yes = approvedIn(text);
+      if (yes) { this.memory.passed[deskId] = Math.max(yes, this.memory.passed[deskId] ?? 0); this.remember(); this.look(); }
+      else if (p?.waits && p.step === step && !isRepair(text)) { this.save(); return { ok: false, taskIds: [], error: `Trin ${step} er lavet og venter på dit ja` }; }
       this.placeInProduktion(desk);
       const want = engineFor(step, desk);
       if (want === "local_pc") {
@@ -180,6 +190,43 @@ export class Control {
     return { ok: true };
   }
 
+  /** The owner has sent the game in. Only the owner can know that. */
+  submitted(deskId: string): { ok: boolean } {
+    const p = this.progress.get(deskId);
+    if (!p || p.step !== 9) return { ok: false };
+    this.memory.passed[deskId] = 9; this.remember(); this.look(); this.save();
+    return { ok: true };
+  }
+
+  /** Grok has no way to tell, or did not: the owner says that the delivery is there */
+  grokDone(taskId: string): { ok: boolean } {
+    const t = this.find(taskId);
+    if (!t || t.runner !== "grok" || !OPEN.includes(t.status)) return { ok: false };
+    fs.rmSync(path.join(this.grokDir, "outbox", `${t.id}.json`), { force: true });
+    this.stepBuilt(t); this.patch(t, { status: "done", unseen: false, holdReason: null, summary: "Leveret" });
+    return { ok: true };
+  }
+  /** The whole message for Grok, for pasting when the webhook is not there */
+  grokText(taskId: string): string { const t = this.find(taskId); return t?.runner === "grok" ? this.forGrok(t, deskById(t.deskId)!) : ""; }
+  private forGrok(t: Task, desk: DeskDef): string {
+    const reply = path.join(this.grokDir, desk.id);
+    return `${withoutMark(t.prompt)}\n\nAflevering:\n- Spillets mappe på Peters pc: ${this.workspace(desk)}\n- Kan du skrive på pc'en, så læg pakken direkte i spillets mappe. Ellers læg filerne i ${reply}\n- Skriv til sidst ${path.join(reply, "status.json")} med {"taskId":"${t.id}","state":"done","summary":"kort dansk linje","updatedAt":"<tid i ISO-format>","assets":["filnavn.png"]}`;
+  }
+
+  private stepBuilt(t: Task): void {
+    const s = markedStep(t.prompt);
+    if (s && !isRepair(t.prompt)) { this.memory.built[t.deskId] = Math.max(s, this.memory.built[t.deskId] ?? 0); this.remember(); }
+    this.look();
+  }
+
+  async openWorkshop(deskId: string): Promise<{ ok: boolean; error?: string }> {
+    const d = deskById(deskId), dir = d ? workshopIn(this.workspace(d)) : null;
+    if (!dir) return { ok: false, error: "Værkstedet findes ikke på pc'en" };
+    const r = await openWorkshop(dir);
+    if (r.url) await this.host.openUrl?.(r.url);
+    return r.url ? { ok: true } : { ok: false, error: r.error };
+  }
+
   /** The owner has seen a delivery, or finished a job on this computer */
   seen(taskId: string): { ok: boolean } {
     const t = this.find(taskId);
@@ -236,7 +283,7 @@ export class Control {
     let moved = false;
     for (const d of DESKS) {
       if (!d.match) continue;
-      const dir = this.workspace(d), p = progressFor(d, inside(path.join(this.root, "departments"), dir) ? null : dir, this.gameRoots());
+      const dir = this.workspace(d), p = progressFor(d, inside(path.join(this.root, "departments"), dir) ? null : dir, this.gameRoots(), { passed: this.memory.passed[d.id], built: this.memory.built[d.id] });
       if (JSON.stringify(p) !== JSON.stringify(this.progress.get(d.id))) { this.progress.set(d.id, p); moved = true; }
     }
     return moved;
@@ -244,7 +291,7 @@ export class Control {
 
   detail(deskId: string): DeskDetail {
     const tasks = this.tasks.filter((t) => t.deskId === deskId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 12);
-    return { tasks, asks: Object.fromEntries(tasks.flatMap((t) => (this.asks.has(t.id) ? [[t.id, this.asks.get(t.id)!]] : []))), grokFiles: this.grokFiles(deskId), jobs: deskById(deskId)?.kind === "project" ? jobsFor(this.workspace(deskById(deskId)!)) : [], game: deskById(deskId)?.kind === "project" && this.gameFile(deskById(deskId)!) !== null };
+    return { tasks, asks: Object.fromEntries(tasks.flatMap((t) => (this.asks.has(t.id) ? [[t.id, this.asks.get(t.id)!]] : []))), grokFiles: this.grokFiles(deskId), jobs: deskById(deskId)?.kind === "project" ? jobsFor(this.workspace(deskById(deskId)!)) : [], game: deskById(deskId)?.kind === "project" && this.gameFile(deskById(deskId)!) !== null, workshop: workshopIn(this.workspace(deskById(deskId)!)) !== null };
   }
 
   guardian(trigger: string): { findings: Finding[] } {
@@ -291,6 +338,7 @@ export class Control {
         const ap = this.approval(s.approval), finished = s.state === "waiting" || s.state === "idle" || s.state === "done";
         this.patch(t, { summary: clamp(s.summary || t.summary), ...(finished ? { status: ap.required ? "ready_approval" : "done", approval: ap, unseen: true } : { status: "running" }) });
         if (finished) {
+          if (!ap.required) this.stepBuilt(t);
           this.host.notify(deskById(deskId)!.title, t.summary);
           if (this.cfg.autoHandoffToClaude && t.resultFiles.length && live) this.handoff(deskId);
         }
@@ -345,7 +393,7 @@ export class Control {
     const t: Task = {
       id, deskId: desk.id, runner, agent: "", workspacePath: this.workspace(desk), prompt, status: "queued", holdReason: null,
       grokEligible: GROK_WORK.test(prompt) && !NOT_GROK.test(prompt), routedFrom: null, parallelGroup: group, sessionId: null,
-      approval: this.approval(), resultFiles: [], summary: clamp(withoutMark(prompt) || "Egen opgave"), createdBy: "owner", createdAt: now(), updatedAt: now(), ...(more.urgent ? { urgent: true } : {}), ...(more.job ? { job: more.job } : {}),
+      approval: this.approval(), resultFiles: [], summary: prompt ? titleOf(prompt) : "Egen opgave", createdBy: "owner", createdAt: now(), updatedAt: now(), ...(more.urgent ? { urgent: true } : {}), ...(more.job ? { job: more.job } : {}),
     };
     this.tasks.push(t);
     if (!more.suggest) this.assign(t, runner, more.hold); // a suggestion is sent nowhere before the owner says so
@@ -372,6 +420,10 @@ export class Control {
         this.jobs.delete(t.id);
         if (this.closing || t.status === "cancelled") return;
         t.reply = text.slice(-6000);
+        // Step 7 is the maths. Other red points in the same report belong to step 8.
+        const step = markedStep(t.prompt), maths = !ok && step === 7 && mathsGreen(desk, this.gameRoots(), Date.parse(t.updatedAt) - 6 * 3_600_000) && /punkter fejler/.test(text);
+        if (maths) { ok = true; text = `Matematikken er grøn. ${text}`; t.reply = text.slice(-6000); }
+        if (ok) this.stepBuilt(t); else this.look();
         this.patch(t, { status: ok ? "done" : "failed", unseen: true, summary: ok ? clamp(text.split("\n")[0].length < 60 && t.job === "vaerksted" ? text.split("\n")[0] : "Færdig uden fejl") : clamp(t.job === "vaerksted" ? text.split("\n")[0] : "Der var fejl") });
         this.host.notify(desk.title, t.summary);
       },
@@ -405,13 +457,13 @@ export class Control {
     return {
       grokCapacity: this.grok.capacity, grokNote: this.grok.note, grokUpdatedAt: this.grok.at,
       claude: { status: m.cooldownSince ? "cooldown" : "ready", cooldownUntil: m.cooldownSince ? m.resetsAt ?? new Date(m.retryAt).toISOString() : null, runsToday: m.runDay === now().slice(0, 10) ? m.runs : 0, lastError: m.lastError },
-      queue: held.map((t) => ({ taskId: t.id, deskId: t.deskId, runner: t.runner, prompt: clamp(withoutMark(t.prompt), 90), reason: t.holdReason === "grok" ? "Grok er på rød" : t.status === "cooldown_hold" ? "Claude holder pause" : "Venter på tur" })),
+      queue: held.map((t) => ({ taskId: t.id, deskId: t.deskId, runner: t.runner, prompt: markedStep(t.prompt) ? titleOf(t.prompt) : clamp(t.prompt, 90), reason: t.holdReason === "grok" ? "Grok er på rød" : t.status === "cooldown_hold" ? "Claude holder pause" : "Venter på tur" })),
     };
   }
 
   private async sendGrok(t: Task, desk: DeskDef): Promise<void> {
     const payload = {
-      deskId: desk.id, floor: desk.floor, project: desk.project, prompt: t.prompt, replyFolder: `Kontoret/grok-bridge/${desk.id}/`,
+      deskId: desk.id, floor: desk.floor, project: desk.project, prompt: this.forGrok(t, desk), replyFolder: `Kontoret/grok-bridge/${desk.id}/`,
       workspacePath: `departments/${floorId(desk.floor)}/projects/${desk.folder}/`, runner: "grok", taskId: t.id, agent: t.agent, sentAt: now(),
     };
     let ok = false;
@@ -459,7 +511,7 @@ export class Control {
     const gone = this.memory.sessions[t.deskId] ? this.memory.dropped[t.deskId] ?? [] : [];
     delete this.memory.dropped[t.deskId];
     const run: ClaudeRun = new ClaudeRun({
-      bin: this.bin!, cwd, prompt: gone.length ? `${t.prompt}\n\n(Lav ikke disse. De er flyttet eller slettet: ${gone.map((x) => `"${x}"`).join(", ")})` : t.prompt, sessionId: this.memory.sessions[t.deskId] ?? null, maxTurns: this.cfg.claudeMaxTurns,
+      bin: this.bin!, cwd, prompt: gone.length ? `${t.prompt}\n\n(Lav ikke disse. De er flyttet eller slettet: ${gone.map((x) => `"${x}"`).join(", ")})` : t.prompt, sessionId: this.memory.sessions[t.deskId] ?? null, maxTurns: markedStep(t.prompt) ? Math.max(200, this.cfg.claudeMaxTurns) : this.cfg.claudeMaxTurns, // a whole step is far more than one message
       allow: always, addDirs: this.gameRoots().filter((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" && fs.existsSync(path.dirname(r))).map((r) => path.dirname(r)), roots: this.gameRoots().flatMap((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" ? [r, path.dirname(r)] : [r]), dataDir: path.join(this.root, "claude-bridge", t.deskId),
     }, {
       onSession: (id) => { t.sessionId = id; },
@@ -489,16 +541,18 @@ export class Control {
     }
     else if (r.cooldown) {
       this.memory.cooldownSince ??= now(); this.memory.resetsAt = r.resetsAt; this.memory.retryAt = r.resetsAt ? sleepUntil(r.resetsAt) : Date.now() + Math.min(20, 2 ** this.memory.tries++) * RETRY; // unknown: 15 min, 30, 60 … 5 hours
-      for (const q of this.tasks) if (q.runner === "claude" && (q === t || q.status === "queued")) Object.assign(q, { status: "cooldown_hold", holdReason: "cooldown", summary: clamp(withoutMark(q.prompt)), reply: undefined, updatedAt: now() });
+      for (const q of this.tasks) if (q.runner === "claude" && (q === t || q.status === "queued")) Object.assign(q, { status: "cooldown_hold", holdReason: "cooldown", summary: titleOf(q.prompt), reply: undefined, updatedAt: now() });
       this.host.notify("Claude holder pause", "Køen bliver liggende og fortsætter selv.");
-    } else if (r.outOfTurns) this.patch(t, { status: "done", unseen: true, summary: "Nåede ikke det hele. Skriv: fortsæt" });
+    } else if (r.outOfTurns) this.patch(t, { status: "done", unseen: true, summary: markedStep(t.prompt) ? "Nåede ikke det hele. Kør trinnet videre" : "Nåede ikke det hele. Skriv: fortsæt" });
     else if (!r.ok) { t.reply = r.text.slice(0, 2000); this.patch(t, { status: "failed", summary: clamp(r.text || "Fejlede"), unseen: true }); }
     else {
       const s = splitReply(r.text), ap = s.approval ? this.approval({ required: true, ...s.approval }) : this.approval();
-      t.reply = s.text.slice(0, 6000);
+      t.reply = s.text.slice(0, 6000); t.needs = s.needs.slice(0, 800) || undefined;
+      if (!s.needs && !ap.required) this.stepBuilt(t);
       this.patch(t, { status: ap.required ? "ready_approval" : "done", approval: ap, unseen: true, summary: clamp(s.needs || s.summary || s.text) });
       this.host.notify(desk.title, t.summary);
     }
+    this.look(); // the gate must show at once, or the same step could be started again
     this.remember(); this.save();
     setImmediate(() => this.tick());
   }

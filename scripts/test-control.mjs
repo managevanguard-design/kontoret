@@ -166,7 +166,7 @@ http.createServer((q, s) => { if (q.method === "POST") { on = true; return s.end
   assert.equal(scanStormwatch(clean), c1); fs.writeFileSync(path.join(clean, "frontend", "src", "ui.ts"), 'export const icon = "\u{1F3B0}";'); assert.equal(scanStormwatch(clean).clean, false);
   // Through the control layer: the mark is never shown, and red keeps a Grok step in the queue
   c.setGrok("red"); const s3 = c.create("nf_hyperdome", orchestratePrompt("Hyperdome", 3), ["claude"], { pipeline: true }).taskIds[0]; await wait(120);
-  const t3 = c.detail("nf_hyperdome").tasks.find((t) => t.id === s3); assert.deepEqual([t3.runner, t3.status, t3.holdReason], ["grok", "queued", "grok"]); assert.match(t3.summary, /^Fortsæt Hyperdome/);
+  const t3 = c.detail("nf_hyperdome").tasks.find((t) => t.id === s3); assert.deepEqual([t3.runner, t3.status, t3.holdReason], ["grok", "queued", "grok"]); assert.match(t3.summary, /^Trin 3 · Grafisk retning/);
   assert.ok(fs.existsSync(path.join(dir, "produktion/hyperdome/assets"))); assert.ok(!c.state().usage.queue.some((q) => q.prompt.includes("[["))); c.cancel(s3); c.setGrok("green");
   const fix = stormwatchFixPrompt("Redline", blocked.stormwatch);
   assert.match(fix, /frontend\/style\.css/); assert.match(fix, /Trin 9 er blokeret/); assert.match(fix, /animationsspecifikation/i); assert.ok(fix.includes(CLAUDE_ONE_PASS));

@@ -127,7 +127,9 @@ export function splitReply(text: string): { text: string; summary: string; needs
   return out;
 }
 
-interface Request { id: string; tool: string; input: Record<string, unknown>; rules: string[] }
+interface Request { id: string; tool: string; input: Record<string, unknown>; rules: string[]; /** Answers so far, when Claude asks several questions at once */ answers?: Record<string, string> }
+const questions = (r: Request) => (r.input.questions as { question: string; options?: { label: string }[] }[] | undefined) ?? [];
+const askId = (r: Request) => { const n = Object.keys(r.answers ?? {}).length; return n ? `${r.id}:${n}` : r.id; };
 
 export class ClaudeRun {
   private proc: ChildProcess;
@@ -167,13 +169,17 @@ export class ClaudeRun {
   /** yes, no, always, or the chosen option when it was a question */
   answer(id: string, a: { yes: boolean; always?: boolean; choice?: string }): boolean {
     const r = this.pending[0];
-    if (!r || r.id !== id) return false;
+    if (!r || askId(r) !== id) return false;
+    if (r.tool === "AskUserQuestion" && a.choice) {
+      const q = questions(r), n = Object.keys(r.answers ?? {}).length;
+      r.answers = { ...r.answers, [q[n]?.question ?? "svar"]: a.choice };
+      if (n + 1 < q.length) { this.h.onAsk(this.toAsk(r)); return true; }
+    }
     this.pending.shift();
     let response: Record<string, unknown>;
     if (r.tool === "AskUserQuestion") {
-      const q = (r.input.questions as { question: string }[] | undefined) ?? [];
       response = a.choice
-        ? { behavior: "allow", updatedInput: { ...r.input, answers: Object.fromEntries(q.map((x) => [x.question, a.choice])) } }
+        ? { behavior: "allow", updatedInput: { ...r.input, answers: r.answers } }
         : { behavior: "deny", message: "Peter sprang spørgsmålet over." };
     } else if (a.yes) {
       if (a.always && r.rules.length && this.canAlways(r)) this.allowed.push(...r.rules);
@@ -240,8 +246,8 @@ export class ClaudeRun {
 
   private toAsk(r: Request, about = ""): Ask {
     if (r.tool === "AskUserQuestion") {
-      const q = (r.input.questions as { question: string; options?: { label: string }[] }[] | undefined)?.[0];
-      return { id: r.id, kind: "question", title: q?.question ?? "Et spørgsmål", detail: "", options: (q?.options ?? []).map((x) => x.label) };
+      const all = questions(r), n = Object.keys(r.answers ?? {}).length, q = all[n];
+      return { id: askId(r), kind: "question", title: q?.question ?? "Et spørgsmål", detail: all.length > 1 ? `Spørgsmål ${n + 1} af ${all.length}` : "", options: (q?.options ?? []).map((x) => x.label) };
     }
     const i = r.input, detail = String(i.command ?? i.file_path ?? i.url ?? JSON.stringify(i)).slice(0, 1500);
     const title = String(i.description ?? about ?? "") || (r.tool === "Write" || r.tool === "Edit" ? "Ændre en fil uden for mappen" : `Bruge ${r.tool.replace(/^mcp__/, "").replace(/__/g, ": ")}`);

@@ -25,6 +25,11 @@ export function killTree(p: ChildProcess, now = false): void {
 }
 export const stopJobs = (): void => children.forEach((p) => killTree(p, true));
 
+/** The folder of the workshop above a game, also when the game is not on its board yet */
+export function workshopIn(cwd: string): string | null {
+  for (let dir = path.dirname(cwd), i = 0; i < 3; i++, dir = path.dirname(dir)) { const v = path.join(dir, "VAERKSTED"); if (fs.existsSync(path.join(v, "vaerksted.py"))) return v; }
+  return null;
+}
 function workshopFor(cwd: string): Workshop | null {
   for (let dir = path.dirname(cwd), i = 0; i < 3; i++, dir = path.dirname(dir)) {
     const home = path.join(dir, "VAERKSTED"), s = readJson<{ spil: { id: string; mappe?: string }[] }>(path.join(home, "studie.json"));
@@ -77,10 +82,10 @@ function ask(method: "GET" | "POST", url: string, body?: unknown, port = activeP
 /** The workshop's panel starts at 8770 and moves up to 8779 when a port is taken, so every port in that range is asked, each with a short limit */
 const POLL_MS = 4000;
 let activePort = PORT;
-async function findWorkshop(game: string): Promise<any> {
+async function findWorkshop(game: string | null): Promise<any> {
   // All at once: Windows spends two seconds on each closed port. Another program, or a workshop without this game, is passed over.
   const all = await Promise.all(Array.from({ length: 10 }, (_x, n) => ask("GET", "/tilstand", undefined, PORT + n, POLL_MS).catch(() => null)));
-  const n = all.findIndex((s) => Array.isArray(s?.spil) && s.spil.some((g: { id: string }) => g.id === game));
+  const n = all.findIndex((s) => Array.isArray(s?.spil) && (game === null || s.spil.some((g: { id: string }) => g.id === game)));
   if (n < 0) return null;
   activePort = PORT + n; return all[n];
 }
@@ -92,7 +97,7 @@ function launchLog(): string {
 }
 interface Launch { log: string; exited: () => boolean; lastLine: () => string; code: () => number | null }
 /** Starts vaerksted.py directly with Python. START_VAERKSTED.bat ends in "pause" and asks before installing Python, which a hidden window can never answer. */
-function launchWorkshop(w: Workshop): Launch {
+function launchWorkshop(w: { dir: string }): Launch {
   const log = launchLog();
   let text = "", exited = false, code: number | null = null;
   try { fs.mkdirSync(path.dirname(log), { recursive: true }); if (fs.existsSync(log) && fs.statSync(log).size > 1_000_000) fs.rmSync(log); } catch { /* the log is a help, not a requirement */ }
@@ -130,6 +135,15 @@ function launchWorkshop(w: Workshop): Launch {
   if (!fs.existsSync(script)) { exited = true; note(`${script} findes ikke.\n`); }
   else void start();
   return { log, exited: () => exited, code: () => code, lastLine: () => text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("===") && !l.startsWith("> ") && !l.startsWith("[afsluttet")).at(-1) ?? "" };
+}
+/** Opens the workshop's own panel: Idélab, the phone test and the video review are there */
+export async function openWorkshop(dir: string): Promise<{ url?: string; error?: string }> {
+  let up = await findWorkshop(null);
+  if (!up) {
+    const l = launchWorkshop({ dir });
+    for (let i = 0; i < 40 && !up; i++) { await wait(1000); up = await findWorkshop(null); if (!up && l.exited()) return { error: `Værkstedet kunne ikke åbnes: ${l.lastLine()}. Log: ${l.log}` }; }
+  }
+  return up ? { url: `http://${HOST}:${activePort}/` } : { error: "Værkstedet svarede ikke. Prøv igen om lidt." };
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

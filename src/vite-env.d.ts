@@ -21,6 +21,10 @@ export interface KontoretNative {
   handoff(deskId: string): Ok;
   openFolder(deskId: string): Ok;
   play(deskId: string): Ok;
+  submitted(deskId: string): Ok;
+  grokDone(taskId: string): Ok;
+  grokCopy(taskId: string): Ok;
+  openWorkshop(deskId: string): Promise<{ ok: boolean; error?: string }>;
   openConfig(): Promise<void>;
   reloadConfig(): Promise<void>;
   audit(trigger: string): Promise<{ findings: Finding[] }>;
