@@ -104,5 +104,5 @@ assert.equal((await press()).ok, true); await until("blokeret", () => nextStep(d
 assert.equal((await press()).ok, true); await settled(9); assert.equal(runs().at(-1).repair, true);
 assert.equal(nextStep(desk()).finished, false); assert.equal(c.submitted(id).ok, true); await wait(200); assert.equal(nextStep(desk()).finished, true); assert.equal(desk().progress.pct, 100);
 c.stop(); await wait(800);
-assert.equal(await fetch("http://127.0.0.1:18793/tilstand").then(() => true, () => false), false, "værkstedet lukker sammen med Kontoret"); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+assert.equal(await fetch("http://127.0.0.1:18793/tilstand").then(() => true, () => false), false, "værkstedet lukker sammen med Kontoret"); try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows can hold a folder a little longer */ }
 console.log("Pipelinen: alle ni trin fra start til indsendt: bestået"); process.exit(0);

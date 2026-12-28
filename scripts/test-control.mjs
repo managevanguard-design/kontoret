@@ -399,6 +399,6 @@ assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] 
   console.log("v0.4.5: live-inspektionskommandoer godkendes selv, og vagterne holder: bestået" + (win ? "" : " (relative former; Windows-stier kun på Windows)"));
 }
 c.stop(); assert.ok(JSON.parse(fs.readFileSync(path.join(root, "kontoret-state.json"))).revision > 0);
-fs.rmSync(dir, { recursive: true, force: true });
+try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows can hold a folder a little longer */ }
 console.log("Kontrollaget: alle prøver bestået");
 process.exit(0);
