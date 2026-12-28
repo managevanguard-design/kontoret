@@ -370,7 +370,7 @@ export class Hud {
   showOverview(): void { this.show("overview"); this.drawOverview(); }
   private drawOverview(): void {
     const s = this.state, api = window.kontoret; if (!s || !api) return this.fill(this.head("Overblik"), el("p", "sub", "Åbn Kontoret som app for at se status."));
-    const rank: Record<Lamp, number> = { soft_white: 0, amber_pulse: 1, warm: 2, off: 3 }, setup = this.setup();
+    const rank: Record<Lamp, number> = { green: 0, soft_white: 0, amber_pulse: 1, warm: 2, off: 3 }, setup = this.setup();
     const desks = Object.values(s.desks).filter((d) => d.kind === "project").sort((a, b) => rank[a.lamp] - rank[b.lamp]);
     const item = (d: DeskView) => { const b = el("button", "desk", dot(d.lamp), el("b", "", d.title), el("span", "", d.lamp !== "off" ? d.summary || d.badge : d.progress ? `Trin ${d.progress.step} · ${d.progress.pct} %` : "Ledig")); b.onclick = () => { this.close(); this.h.onDesk(d.id); }; return b; };
     const g = s.usage.grokCapacity, NEXT: Record<Capacity, Capacity> = { green: "yellow", yellow: "red", red: "green" }, NAME = { green: "Grøn", yellow: "Gul", red: "Rød" };

@@ -3,7 +3,7 @@ import type { DeskView } from "../shared/types";
 import { isGame, neverStarted, nextStep } from "../shared/gamestart";
 
 const FONT = '"Segoe UI", system-ui, sans-serif';
-export const LAMP_COLOR = { off: "#6f675c", warm: "#ffb86b", amber_pulse: "#f59e0b", soft_white: "#ffe0b2" } as const;
+export const LAMP_COLOR = { off: "#6f675c", warm: "#ffb86b", amber_pulse: "#f59e0b", soft_white: "#ffe0b2", green: "#32e875" } as const;
 const WHO = { claude: "Claude", grok: "Grok", local_pc: "Lokal PC" } as const;
 
 function wrap(x: CanvasRenderingContext2D, text: string, left: number, top: number, w: number, line: number, max: number): void {

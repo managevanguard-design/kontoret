@@ -13,6 +13,8 @@ import { pulseJukebox } from "./props/jukebox";
 import { deskById } from "./shared/registry";
 import { STEPS, type Finding, type KontoretState, type Lamp } from "./shared/types";
 import { Hud, readTracks } from "./ui/hud";
+import { StudioOverlay, drawStudio, studioModel, type StudioData } from "./ui/studioBoard";
+import type { DeskDetail } from "./shared/types";
 
 const query = new URLSearchParams(location.search), shot = query.get("shot");
 /** ?shot=floor0&cam=x,y,z,tx,ty,tz photographs a corner */
@@ -48,6 +50,11 @@ let postfx: PostFx | null = null;
 let state: KontoretState | null = null;
 let cursor = -1, moving = false, aim: THREE.Object3D | null = null, aimAt = 0;
 
+const studioOverlay = new StudioOverlay(document.getElementById("hud") as HTMLElement);
+studioOverlay.onClose = () => { if (!shot) player.lock(); };
+const studioData: StudioData = { state: null, details: {}, sys: null, native: Boolean(window.kontoret?.systemStats) };
+let studioKey = "", studioAt = 0, studioBusy = false;
+
 const hud = new Hud(document.getElementById("hud") as HTMLElement, { onDesk: goToDesk, onFloor: (f) => void ride(f), onAudit: () => guardian("knap"), onClose: () => { if (!shot) player.lock(); } }, jukebox);
 
 async function boot(): Promise<void> {
@@ -79,7 +86,7 @@ function demo(): void {
 }
 
 function apply(s: KontoretState): void {
-  state = s;
+  state = s; studioData.state = s;
   for (const r of floors?.[1].desks ?? []) if (s.desks[r.deskId]) r.screens.draw(s.desks[r.deskId]);
   hud.update(s, floor);
 }
@@ -147,18 +154,20 @@ function use(): void {
   if (o.userData.interactive === "elevator") hud.showLift(floor);
   else if (o.userData.interactive === "music_player") hud.showJukebox();
   else if (o.userData.interactive === "board") hud.showBoard(String(o.userData.deskId));
+  else if (o.userData.interactive === "studio-screen") { studioOverlay.show(); void refreshStudio(true); }
     else hud.showDesk(String(o.userData.deskId));
 }
 
 function bindInput(): void {
-  canvas.addEventListener("click", () => { if (shot || !hud.started) return; if (hud.open) hud.close(); else if (player.controls.isLocked && hovered()) use(); else player.lock(); });
+  canvas.addEventListener("click", () => { if (shot || !hud.started) return; if (studioOverlay.open) studioOverlay.close(); else if (hud.open) hud.close(); else if (player.controls.isLocked && hovered()) use(); else player.lock(); });
   window.addEventListener("keydown", (e) => {
+    if (e.code === "Escape" && studioOverlay.open) return studioOverlay.close();
     if (e.code === "Escape" && hud.open) return hud.close();
     if (shot || !hud.started || e.ctrlKey || e.metaKey || /TEXTAREA|INPUT/.test((e.target as HTMLElement).tagName)) return;
     if (e.code === "KeyM" || e.code === "Tab") { e.preventDefault(); if (hud.open) hud.close(); else { player.controls.unlock(); hud.showOverview(); } }
     else if (e.code === "F9") void guardian("F9").then(() => { player.controls.unlock(); hud.showOverview(); });
     else if (e.code === "KeyN") nextWaiting();
-    else if (hud.open) return;
+    else if (hud.open || studioOverlay.open) return;
     else if (e.code === "Digit0") void ride(0); else if (e.code === "Digit1") void ride(1); else if (e.code === "KeyE") use();
   });
   window.addEventListener("dragover", (e) => e.preventDefault());
@@ -173,12 +182,13 @@ function animate(): void {
   if (!floors || document.hidden) return;
   player.update(dt);
   if (t - aimAt > 0.1) {
-    aimAt = t; aim = hud.open || !hud.started ? null : hovered();
+    aimAt = t; aim = hud.open || studioOverlay.open || !hud.started ? null : hovered();
     const k = aim?.userData.interactive, d = k === "desk" ? state?.desks[String(aim!.userData.deskId)] : null;
-    hud.setHint(!aim ? "" : k === "elevator" ? "E  Elevator" : k === "music_player" ? "E  Jukebox" : k === "board" ? "E  Board" : `E  ${deskById(String(aim.userData.deskId))?.title ?? "Bord"}${d && d.kind === "project" ? ` · ${d.badge}` : ""}`);
+    hud.setHint(!aim ? "" : k === "elevator" ? "E  Elevator" : k === "music_player" ? "E  Jukebox" : k === "board" ? "E  Board" : k === "studio-screen" ? "E  Studio status" : `E  ${deskById(String(aim.userData.deskId))?.title ?? "Bord"}${d && d.kind === "project" ? ` · ${d.badge}` : ""}`);
   }
   if (floor === 0 && floors[0].jukebox) pulseJukebox(floors[0].jukebox, jukebox.level(), jukebox.playing);
   if (floor === 1 && state) for (const r of floors[1].desks) if (state.desks[r.deskId]) applyLamp(r, state.desks[r.deskId], t, calm);
+  if (floor === 1 && t - studioAt > 2) { studioAt = t; void refreshStudio(false); }
   // Keep it smooth: fewer pixels first, then no glow. The room itself never changes.
   if (raw < 0.3) { slow += raw; if (++frames === 90) { if (slow / 90 > 0.024) { if (ratio > 0.8) renderer.setPixelRatio((ratio = Math.max(0.75, ratio * 0.8))), resize(); else postfx?.setQuality("low"); } slow = frames = 0; } }
   postfx?.render();
@@ -190,5 +200,30 @@ function resize(): void {
 window.addEventListener("resize", resize);
 
 window.addEventListener("kontoret-gamestart", () => { if (state) apply(state); });
+
+
+/** Reads the computer and the desk tasks, then redraws the wall screen only when something changed */
+async function refreshStudio(force: boolean): Promise<void> {
+  const screen = floors?.[1].studio; if (!screen || studioBusy) return;
+  studioBusy = true;
+  try {
+    const api = window.kontoret;
+    if (api?.systemStats) { try { studioData.sys = await api.systemStats(); } catch { studioData.sys = null; } }
+    if (api) {
+      const ids = Object.keys(state?.desks ?? {});
+      const got = await Promise.all(ids.map(async (id) => [id, await api.deskDetail(id).catch(() => null)] as const));
+      for (const [id, d] of got) if (d) studioData.details[id] = d as DeskDetail;
+    }
+    studioData.state = state;
+    let model;
+    try { model = studioModel(studioData); } catch (e) { errors.push(String(e)); return; }
+    const key = JSON.stringify({ ...model, stamp: "" });
+    if (!force && key === studioKey && !studioOverlay.open) return;
+    studioKey = key;
+    drawStudio(screen.canvas, model);
+    screen.texture.needsUpdate = true;
+    if (studioOverlay.open || force) studioOverlay.update(model);
+  } finally { studioBusy = false; }
+}
 
 void boot().catch((e) => { console.error(e); errors.push(String(e)); });

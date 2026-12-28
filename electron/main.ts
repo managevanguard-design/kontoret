@@ -8,6 +8,7 @@ import type { Capacity } from "../src/shared/types";
 import { claudeEnv, findClaude } from "./claudeRunner";
 import { Control, type ControlConfig } from "./control";
 import { inside, readJson } from "./files";
+import { systemStats } from "./systemStats";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AUDIO = /\.(mp3|wav|ogg|m4a|flac)$/i;
@@ -29,6 +30,7 @@ function readConfig(root: string): AppConfig {
     claudeMaxTurns: raw.claudeMaxTurns || 40,
     driveSyncRoot: raw.driveSyncRoot ?? "",
     autoHandoffToClaude: raw.autoHandoffToClaude ?? false,
+    autoAccept: raw.autoAccept ?? true,
     projectWorkspaces: raw.projectWorkspaces ?? {},
     gamesRoot: raw.gamesRoot ?? "",
     usageDir: app.isPackaged && !process.env.KONTORET_WORKSPACE ? app.getPath("userData") : root,
@@ -69,6 +71,7 @@ void app.whenReady().then(async () => {
   const c = control, str = (v: unknown, n = 200) => (typeof v === "string" ? v.slice(0, n) : "");
 
   ipcMain.handle("kontoret:get-state", () => c.state());
+  ipcMain.handle("kontoret:system-stats", () => systemStats());
   ipcMain.handle("kontoret:desk-detail", (_e, d) => c.detail(str(d)));
   ipcMain.handle("kontoret:task-create", (_e, p) => c.create(str(p?.deskId), str(p?.prompt, 16000), (Array.isArray(p?.runners) ? p.runners : []) as Runner[], { urgent: p?.urgent === true, hold: p?.hold === true, job: str(p?.job, 60) || undefined, pipeline: p?.pipeline === true }));
   ipcMain.handle("kontoret:grok-capacity", (_e, v) => c.setGrok(str(v) as Capacity));

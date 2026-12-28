@@ -2,6 +2,15 @@
 import type { Runner } from "./shared/registry";
 import type { Capacity, DeskDetail, Finding, KontoretState } from "./shared/types";
 
+export interface SystemStats {
+  cpuPct: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramPct: number;
+  gpu: { pct: number; memUsedMb: number; memTotalMb: number } | null;
+  sampledAt: string;
+}
+
 export interface InboxCard { id: string; title: string; lines: string[]; createdAt: string }
 type Ok = Promise<{ ok: boolean; error?: string }>;
 
@@ -33,6 +42,7 @@ export interface KontoretNative {
   pickAudio(): Promise<string[]>;
   listJukebox(): Promise<string[]>;
   readAudio(path: string): Promise<ArrayBuffer>;
+  systemStats(): Promise<SystemStats>;
 }
 
 declare global {

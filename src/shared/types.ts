@@ -1,7 +1,7 @@
 import type { Runner } from "./registry";
 
 export const SCHEMA = "1.1.0";
-export type Lamp = "off" | "warm" | "amber_pulse" | "soft_white";
+export type Lamp = "off" | "warm" | "amber_pulse" | "soft_white" | "green";
 export type TaskStatus =
   | "queued" | "running" | "waiting_owner" | "cooldown_hold"
   | "ready_approval" | "done" | "failed" | "cancelled";
@@ -77,7 +77,7 @@ export interface Progress {
   stormwatch?: StormwatchScan | null;
 }
 
-export type StormwatchRule = "gradient" | "emoji" | "font" | "animation";
+export type StormwatchRule = "gradient" | "emoji" | "font" | "animation" | "bonus_symbol";
 export interface StormwatchFinding {
   rule: StormwatchRule;
   /** Plain Danish name of the rule */
@@ -156,7 +156,7 @@ export interface KontoretState {
 /** What a desk card shows on top of the state file */
 export interface DeskDetail { tasks: Task[]; asks: Record<string, Ask>; grokFiles: string[]; jobs: LocalJob[]; /** There is a finished page to play */ game: boolean; /** The workshop is on this computer */ workshop: boolean }
 
-const RANK: Record<Lamp, number> = { soft_white: 3, amber_pulse: 2, warm: 1, off: 0 };
+const RANK: Record<Lamp, number> = { green: 4, soft_white: 3, amber_pulse: 2, warm: 1, off: 0 };
 export const topLamp = (l: Lamp[]): Lamp => l.reduce<Lamp>((a, b) => (RANK[b] > RANK[a] ? b : a), "off");
 export const clamp = (t: string, n = 42): string => {
   const s = t.replace(/\s+/g, " ").trim();

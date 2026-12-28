@@ -13,5 +13,6 @@
   },
   "claudeBin": "",
   "claudeMaxTurns": 40,
-  "autoHandoffToClaude": false
+  "autoHandoffToClaude": false,
+  "autoAccept": true
 }

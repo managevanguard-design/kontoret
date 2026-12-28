@@ -5,10 +5,10 @@ import { ACTIVE_FLOORS, BRIDGES, DESKS, FLOORS, deskById, floorId, type DeskDef,
 import { SCHEMA, clamp, topLamp, type Approval, type Capacity, type UsageState, type ApprovalKind, type Ask, type DeskDetail, type DeskView, type Finding, type KontoretState, type Progress, type RunnerView, type Task } from "../src/shared/types";
 import { ClaudeRun, LOGGED_OUT, findClaude, loggedIn, splitReply, type RunResult } from "./claudeRunner";
 import { inside, listDir, readJson, writeAtomic, writeJson } from "./files";
-import { mathsGreen, progressFor } from "./progress";
+import { hasTrinFile, mathsGreen, progressFor } from "./progress";
 import { audit, writeAudit } from "./guardianAudit";
 import { jobsFor, openWorkshop, runJob, stopJobs, workshopIn, type RunningJob } from "./localJobs";
-import { CLAUDE_ONE_PASS, approvedIn, engineFor, isRepair, markedStep, pipelineStep, withoutMark } from "../src/shared/pipelineOrchestrator";
+import { CLAUDE_ONE_PASS, approvedIn, engineFor, isRepair, markedStep, orchestratePrompt, pipelineStep, withoutMark } from "../src/shared/pipelineOrchestrator";
 
 export interface ControlConfig {
   grokWebhookUrl: string;
@@ -17,6 +17,8 @@ export interface ControlConfig {
   claudeMaxTurns: number;
   driveSyncRoot: string;
   autoHandoffToClaude: boolean;
+  /** Auto-approve safe step gates (Steps 1, 3-8); ALWAYS pauses at Step 2 -> Step 3 and never auto-uploads at Step 9 */
+  autoAccept?: boolean;
   projectWorkspaces: Record<string, string>;
   gamesRoot: string;
   /** Folder for usage-state.json */
@@ -213,10 +215,38 @@ export class Control {
     return `${withoutMark(t.prompt)}\n\nAflevering:\n- Spillets mappe på Peters pc: ${this.workspace(desk)}\n- Kan du skrive på pc'en, så læg pakken direkte i spillets mappe. Ellers læg filerne i ${reply}\n- Skriv til sidst ${path.join(reply, "status.json")} med {"taskId":"${t.id}","state":"done","summary":"kort dansk linje","updatedAt":"<tid i ISO-format>","assets":["filnavn.png"]}`;
   }
 
+  /** The game's own folder, or null when the desk only has the office's placeholder folder (the same folder progressFor reads) */
+  private gameDir(deskId: string): string | null {
+    const d = deskById(deskId);
+    if (!d) return null;
+    const dir = this.workspace(d);
+    return inside(path.join(this.root, "departments"), dir) ? null : dir;
+  }
+
   private stepBuilt(t: Task): void {
     const s = markedStep(t.prompt);
-    if (s && !isRepair(t.prompt)) { this.memory.built[t.deskId] = Math.max(s, this.memory.built[t.deskId] ?? 0); this.remember(); }
+    // A finished answer is not a built step: only TRIN_<n>.md in the game's folder makes step n built
+    const built = Boolean(s) && hasTrinFile(this.gameDir(t.deskId), s!);
+    if (s && built && !isRepair(t.prompt)) { this.memory.built[t.deskId] = Math.max(s, this.memory.built[t.deskId] ?? 0); this.remember(); }
     this.look();
+    // Auto-accept between steps: run straight through except Step 2 -> Step 3 (owner review) and Step 9 (never auto-upload).
+    // Never from a step whose TRIN_<n>.md is missing: the desk stays on step n so it can be finished.
+    // Never after "Send svar": a round that Peter sent back with his own answer stops at the gate again, even when TRIN_<n>.md is there
+    const answered = /^Peter svarer om trin \d/.test(withoutMark(t.prompt));
+    if (this.cfg.autoAccept !== false && s && built && !answered && s !== 2 && s < 9 && !isRepair(t.prompt)) {
+      const desk = deskById(t.deskId);
+      if (desk?.floor === 1) {
+        this.memory.passed[t.deskId] = Math.max(s, this.memory.passed[t.deskId] ?? 0);
+        this.remember();
+        this.look();
+        setImmediate(() => {
+          if (this.closing) return;
+          if (this.tasks.some((x) => x.deskId === t.deskId && OPEN.includes(x.status) && markedStep(x.prompt) !== null)) return;
+          const next = s + 1;
+          this.create(t.deskId, orchestratePrompt(desk.project, next, "approve"), [engineFor(next, desk)], { pipeline: true });
+        });
+      }
+    }
   }
 
   async openWorkshop(deskId: string): Promise<{ ok: boolean; error?: string }> {
@@ -600,20 +630,21 @@ export class Control {
     const t = l.filter((x) => rank(x) > 0).sort((a, b) => rank(b) - rank(a) || b.updatedAt.localeCompare(a.updatedAt))[0];
     const v = (state: RunnerView["state"], lamp: RunnerView["lamp"], badge: string): RunnerView => ({ state, lamp, badge, taskId: t?.id ?? null, summary: this.asks.get(t?.id ?? "")?.title ?? t?.summary ?? "" });
     if (t) {
-      if (t.status === "ready_approval") return v("waiting", "soft_white", "Klar");
+      if (t.status === "ready_approval") return v("waiting", "green", "Klar");
       if (t.status === "waiting_owner") return v("waiting", "amber_pulse", "Venter dig");
       if (t.status === "running") return v("working", "warm", "Arbejder");
       if (t.status === "cooldown_hold" || (r === "claude" && cool)) return v("waiting", "amber_pulse", "Claude pause");
       if (t.status === "queued") return v("waiting", "amber_pulse", "I kø");
       if (t.status === "failed") return v("waiting", "amber_pulse", "Fejlede");
-      return v("waiting", "soft_white", "Klar");
+      // A finished step the owner has not looked at yet: ready for the next step
+      return v("waiting", t.status === "done" && t.unseen ? "green" : "soft_white", "Klar");
     }
     // No task from the office: somebody worked directly in a terminal, or Grok wrote on its own
     const e = r === "local_pc" ? undefined : this.ext.get(`${r}:${deskId}`), last = [...l].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
     if (e && (!last || Date.parse(e.updatedAt ?? "") > Date.parse(last.updatedAt)) && (e.state === "working" || e.state === "waiting")) {
       const s = clamp(String(e.summary ?? "")), base = { taskId: null, summary: s };
       if (e.state === "working") return { state: "working", lamp: "warm", badge: "Arbejder", ...base };
-      return e.approval?.required || e.lamp === "soft_white" ? { state: "waiting", lamp: "soft_white", badge: "Klar", ...base } : { state: "waiting", lamp: "amber_pulse", badge: "Venter dig", ...base };
+      return e.approval?.required || e.lamp === "soft_white" || e.lamp === "green" ? { state: "waiting", lamp: "green", badge: "Klar", ...base } : { state: "waiting", lamp: "amber_pulse", badge: "Venter dig", ...base };
     }
     return { state: "idle", lamp: "off", badge: "Ledig", taskId: null, summary: "" };
   }

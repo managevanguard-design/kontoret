@@ -10,6 +10,7 @@ import { createArcade } from "../props/arcade";
 import { createElevator } from "../props/elevator";
 import { createGuardianTrio } from "../props/angels";
 import { DeskScreens } from "../ui/screens";
+import { createStudioScreen, type StudioScreen } from "../ui/studioBoard";
 import type { DeskView, Lamp } from "../shared/types";
 import type { DeskRig, FloorBuild } from "./types";
 
@@ -50,9 +51,10 @@ export async function buildFloor1(mats: MaterialLibrary): Promise<FloorBuild> {
   // Curated gallery: every concept print hangs straight, framed alike, centred on one eye-level line
   await gallery(group, mats, L, D);
 
-  const pinTex = await loadTexture("textures/wall_night_ferry_pinboard.png");
-  const pinboard = mesh(new THREE.PlaneGeometry(2.3, 1.29), new THREE.MeshStandardMaterial({ map: pinTex, color: 0xcbbba8, roughness: 0.85, envMapIntensity: 0.1 }), { cast: false });
-  put(box(0.05, 1.37, 2.38, mats.obsidian), L + 0.12, 1.75, 3.75); put(pinboard, L + 0.15, 1.75, 3.75, Math.PI / 2);
+  // The pinboard on the left wall gives way to the studio status screen: same wall, between the arcade and the lift corner.
+  const studio: StudioScreen = createStudioScreen(mats);
+  put(studio.group, L + 0.1, 1.9, 3.72, Math.PI / 2);
+  const pinboard: THREE.Mesh | null = null;
 
   const arcade = await resolveSlot("arcade", () => createArcade(mats)); put(arcade, L + 0.62, 0, 1.35, Math.PI / 2);
   // The only room light on Floor 1 is the lift, and it is dimmed. Everything else comes from the desks.
@@ -64,7 +66,7 @@ export async function buildFloor1(mats: MaterialLibrary): Promise<FloorBuild> {
   const el = new THREE.SpotLight(WARM, 11 * ELEVATOR_DIM, 5, 0.45, 0.7, 2); el.position.set(0, 3.5, 3.4); el.target.position.set(0, 1, D / 2); group.add(el, el.target);
   const angels = createGuardianTrio(mats); put(angels, 0, 0, 4.6);
 
-  const colliders: FloorBuild["colliders"] = [[L, L + 1.15, 0.9, 1.8]], desks: DeskRig[] = [], interactives: THREE.Object3D[] = [elevator];
+  const colliders: FloorBuild["colliders"] = [[L, L + 1.15, 0.9, 1.8]], desks: DeskRig[] = [], interactives: THREE.Object3D[] = [elevator, studio.panel];
   // Dark woven rugs: one under each desk and a runner from the lift
   const weave = mats.rug.clone(); weave.color.setHex(0x8d7a6c); weave.envMapIntensity = 0.08;
   const rug = (w: number, d: number, x: number, z: number, ry: number) => { const o = put(tiledBox(w, 0.014, d, weave, 2.4, x), x, 0.007, z, ry); o.castShadow = false; };
@@ -92,7 +94,7 @@ export async function buildFloor1(mats: MaterialLibrary): Promise<FloorBuild> {
   }
   return {
     group, spawn: new THREE.Vector3(-0.6, 1.65, 4.3), lookAt: new THREE.Vector3(0.6, 1.2, -1.6), shot: { from: new THREE.Vector3(0.6, 1.8, 5.0), to: new THREE.Vector3(-0.55, 1.5, -1.0) },
-    bounds: [L + 0.45, W / 2 - 0.75, -D / 2 + 0.5, D / 2 - 0.6], colliders, elevator, angels, jukebox: null, desks, pinboard, interactives,
+    bounds: [L + 0.45, W / 2 - 0.75, -D / 2 + 0.5, D / 2 - 0.6], colliders, elevator, angels, jukebox: null, desks, pinboard, interactives, studio,
   };
 }
 
@@ -176,11 +178,11 @@ async function gallery(group: THREE.Group, mats: MaterialLibrary, L: number, D: 
   void mats;
 }
 
-const TINT: Record<Lamp, number> = { off: WARM, warm: WARM, amber_pulse: 0xf59e0b, soft_white: 0xffe0b2 };
+const TINT: Record<Lamp, number> = { off: WARM, warm: WARM, amber_pulse: 0xf59e0b, soft_white: 0xffe0b2, green: 0x32e875 };
 export function applyLamp(rig: DeskRig, d: DeskView, t: number, calm: boolean): void {
   // A desk with a game always has its lamp on. It breathes and shines brighter while somebody works.
   const wave = calm ? 0.5 : 0.5 + 0.5 * Math.sin((t / 2.4) * Math.PI * 2);
-  const on = d.lamp === "off" ? (d.active ? 0.62 : 0) : d.lamp === "amber_pulse" ? 0.45 + 0.4 * wave : d.lamp === "warm" ? 1 + 0.3 * wave : 0.95, c = TINT[d.lamp];
+  const on = d.lamp === "off" ? (d.active ? 0.62 : 0) : d.lamp === "amber_pulse" ? 0.45 + 0.4 * wave : d.lamp === "warm" ? 1 + 0.3 * wave : d.lamp === "green" ? 1.2 : 0.95, c = TINT[d.lamp];
   rig.spot.color.setHex(c); rig.glow.color.setHex(c); rig.spot.intensity = 34 * on; rig.glow.intensity = 9 + 78 * on; rig.haze.material.uniforms.o.value = 0.05 * on; rig.bounce.intensity = on ? rig.bounceOn : 0;
   const m = rig.bulb?.material; if (m instanceof THREE.MeshStandardMaterial) { m.emissive.setHex(c); m.emissiveIntensity = 3 * on; }
 }

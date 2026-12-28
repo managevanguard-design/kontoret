@@ -16,7 +16,7 @@ const { Control, nextStep, stepPrompt, engineFor, neverStarted, replyPrompt } = 
 const prod = path.join(dir, "pf-studio", "produktion"), root = path.join(dir, "ws"), game = path.join(prod, "hyperdome"), id = "nf_hyperdome";
 fs.mkdirSync(path.join(prod, "VAERKSTED"), { recursive: true }); fs.mkdirSync(path.join(dir, "NightFerry")); fs.writeFileSync(path.join(dir, "NightFerry/noegle.txt"), "abc");
 fs.writeFileSync(path.join(prod, "VAERKSTED/vaerksted.py"), ""); fs.writeFileSync(path.join(prod, "VAERKSTED/studie.json"), '{"spil":[]}');
-const cfg = { grokWebhookUrl: "", grokWebhookSecret: "", claudeBin: bin, claudeMaxTurns: 60, driveSyncRoot: "", autoHandoffToClaude: false, projectWorkspaces: {}, gamesRoot: prod, usageDir: "" };
+const cfg = { grokWebhookUrl: "", grokWebhookSecret: "", claudeBin: bin, claudeMaxTurns: 60, driveSyncRoot: "", autoHandoffToClaude: false, autoAccept: false, projectWorkspaces: {}, gamesRoot: prod, usageDir: "" };
 const urls = [], host = { emit() {}, openPath: async () => "", notify() {}, openUrl: async (u) => urls.push(u) };
 let c = new Control(root, cfg, host); await c.start();
 
@@ -56,13 +56,24 @@ assert.equal((await press()).ok, true); const gt = c.detail(id).tasks[0]; assert
 await until("udbakke", () => fs.existsSync(path.join(root, "grok-bridge/outbox", `${gt.id}.json`)));
 assert.ok(c.grokText(gt.id).includes(gt.id) && c.grokText(gt.id).includes(game) && !c.grokText(gt.id).includes("KONTORET-PIPELINE"));
 const gd = path.join(root, "grok-bridge", id); fs.mkdirSync(gd, { recursive: true }); fs.writeFileSync(path.join(gd, "ikon.svg"), "<svg/>");
-fs.writeFileSync(path.join(gd, "status.json"), JSON.stringify({ taskId: gt.id, state: "done", summary: "Pakken er klar", updatedAt: new Date(Date.now() + 1000).toISOString(), assets: ["ikon.svg"] })); c.onFile("grok", path.join(gd, "status.json"));
+fs.writeFileSync(path.join(gd, "status.json"), JSON.stringify({ taskId: gt.id, state: "done", summary: "Pakken er klar", updatedAt: new Date(Date.now() + 1000).toISOString(), assets: ["ikon.svg"] })); fs.writeFileSync(path.join(game, "TRIN_3.md"), "# Trin 3\n"); c.onFile("grok", path.join(gd, "status.json"));
 await settled(3); assert.equal(c.detail(id).grokFiles.length, 1);
 
 // 4, 5 and 6, with Kontoret closed and opened in between: nothing is forgotten
 assert.equal((await press()).ok, true); await settled(4);
 c.stop(); c = new Control(root, cfg, host); await c.start(); await until("login", () => c.state().claude.loggedIn); await settled(4);
-mode("nofile"); assert.equal((await press()).ok, true); await settled(5); mode(""); // built, though the file was forgotten
+// v0.4.11: a step counts as built only when TRIN_<n>.md is on disk. Claude ending its answer without the file does not build step 5
+mode("nofile"); assert.equal((await press()).ok, true); await until("trin 5 uden fil", () => idle() && c.detail(id).tasks[0].status === "done"); await wait(300); mode("");
+assert.equal(fs.existsSync(path.join(game, "TRIN_5.md")), false);
+assert.equal(desk().progress.waits, false, "trin 5 må ikke vente på ja uden TRIN_5.md"); assert.notEqual(nextStep(desk()).kind, "approve");
+assert.deepEqual([nextStep(desk()).kind, nextStep(desk()).step, nextStep(desk()).run], ["run", 5, 5]);
+// Even after Kontoret is closed and opened again, the missing file keeps step 5 unbuilt
+c.stop(); c = new Control(root, cfg, host); await c.start(); await until("login", () => c.state().claude.loggedIn); await wait(300);
+assert.equal(desk().progress.waits, false); assert.deepEqual([nextStep(desk()).kind, nextStep(desk()).step], ["run", 5]);
+// Once TRIN_5.md is written, step 5 counts as built and waits for the owner
+fs.writeFileSync(path.join(game, "TRIN_5.md"), "# Trin 5\nStatus: gul\n");
+await settled(5).catch(async () => { c.stop(); c = new Control(root, cfg, host); await c.start(); await until("login", () => c.state().claude.loggedIn); await settled(5); }); // the office reads the folder again every 20 seconds
+console.log("v0.4.11: trin 5 uden TRIN_5.md tæller ikke som bygget, og først med filen venter det på ja: bestået");
 assert.equal((await press()).ok, true); await settled(6);
 
 // 7 and 8 run in the workshop. Red points that belong to step 8 do not stop the maths.
@@ -85,6 +96,8 @@ class H(http.server.BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.headers.get("X-Noegle") != "abc": return self.out({"ok": False, "fejl": "forkert noegle"})
         S.update(on=True, n=0)
+        game_dir = os.path.normpath(os.path.join(os.path.dirname(rep), "..", "..", "..", "hyperdome"))
+        (open(os.path.join(game_dir, "TRIN_8.md" if os.path.exists(os.path.join(game_dir, "TRIN_7.md")) else "TRIN_7.md"), "w").write("# Trin") if not os.path.exists(os.path.join(game_dir, "TRIN_7.md")) or not self.red() else None)  # the workshop writes the step file it finished
         json.dump({"punkter": {"RTP": {"g": "Matematik", "ok": True}, "Forside": {"g": "Upload", "ok": not self.red()}}}, open(rep, "w", encoding="utf-8"))
         self.out({"ok": True})
     def do_GET(self):
@@ -101,7 +114,7 @@ fs.writeFileSync(badFile, ""); assert.equal((await press()).ok, true); await set
 // 9: blocked while a gradient is left, repaired, built, and finished only when the owner says it is sent
 fs.writeFileSync(path.join(game, "spil.css"), ".knap { background: linear-gradient(red, blue); }\n");
 assert.equal((await press()).ok, true); await until("blokeret", () => nextStep(desk()).blocked && !desk().activeTaskIds.length, 30000);
-assert.equal((await press()).ok, true); await settled(9); assert.equal(runs().at(-1).repair, true);
+assert.equal((await press()).ok, true); await until("trin 9 rettet", () => idle() && runs().at(-1).repair === true, 30000); assert.equal(runs().at(-1).repair, true); fs.writeFileSync(path.join(game, "TRIN_9.md"), "# Trin 9\n"); await settled(9); // step 9 is built once TRIN_9.md is there
 assert.equal(nextStep(desk()).finished, false); assert.equal(c.submitted(id).ok, true); await wait(200); assert.equal(nextStep(desk()).finished, true); assert.equal(desk().progress.pct, 100);
 c.stop(); await wait(800);
 assert.equal(await fetch("http://127.0.0.1:18793/tilstand").then(() => true, () => false), false, "værkstedet lukker sammen med Kontoret"); try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows can hold a folder a little longer */ }

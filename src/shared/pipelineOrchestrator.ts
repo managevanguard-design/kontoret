@@ -78,6 +78,7 @@ export const PIPELINE: readonly PipelineStep[] = [
     gates: [
       "De 6 ufravigelige grafikkrav er opfyldt (se nedenfor).",
       "Designpakken har DESIGN_SPEC.md, screen/, layers/, symbols/, animation/, manifest.json og ORIGINALITY_AND_RIGHTS.md.",
+      "Hver bonustilstand i et spil med flere bonusser skal have sit eget visuelt unikke bonus-/scattersymbol (egen silhuet, form og farveaccent), så spilleren straks kan se, hvilken bonus man er på vej ind i.",
       "Retningen holder ved siden af fem godkendte spil, og Peter siger ja til stilen.",
     ],
     deliver: ["Lever den komplette designpakke med manifest og originalitetsnote i spillets mappe, og skriv TRIN_3.md med portens resultat."],
@@ -97,6 +98,7 @@ export const PIPELINE: readonly PipelineStep[] = [
     goal: "Alle symboler, scener, figur og gevinstniveauer i fuld grafik og bevægelse.",
     gates: [
       "Intet står stille, alt har samme skarphed, og hver bonus kan kendes på et sekund.",
+      "Hver bonustilstand i et spil med flere bonusser skal have sit eget visuelt unikke bonus-/scattersymbol (egen silhuet, form og farveaccent), så spilleren straks kan se, hvilken bonus man er på vej ind i.",
       "Hele Stormwatch-porten for grafik og bevægelse er grøn (se nedenfor).",
       "Startskærm, stående 9:16-layout og popout-visning er med.",
       "Baggrunde forstørret fra 1280x720 (eller 720x1280) er kørt gennem 4x-skarpheden og målt med skarphed.py.",
@@ -156,6 +158,7 @@ export const STORMWATCH_GATE: readonly string[] = [
   "Low quality assets - krævet: egen stiliseret display-skrift (OFL) som lokal .woff2 med kant, skygge eller metallisk stil; tegnede PNG/SVG-ikoner og tegnede knap-, panel- og rammeaktiver; separate gennemsigtige aktivlag; opløsning over 1280x720; skarp high-DPI-gengivelse, og 4x-skarphed i værkstedet hvor billeder er forstørret.",
   "Poor animations (2/3 reviewere) - krævet: rigtige animationsklare aktiver: rig-dele i løsdele der passer pixel for pixel, action- og duelstillinger som udklip, udtryksark (char_expressions_2x2.png), keyframes og partikelark (fx_particles_sheet.png).",
   "Poor animations - krævet bevægelse: hjulspin med bevægelsesslør og elastisk landing, scatter-/bonusvarsel der sænker farten og pulserer, eget slag til hvert gevinstsymbol (metode 1), figur med vejrtrækning og udtryksskift, gevinstniveauer Big/Mega/Max Win med optælling og partikler, blød overgang fra grundspil til bonus. Aldrig statiske eller stive pladsholder-overtoninger.",
+  "Hver bonustilstand i et spil med flere bonusser skal have sit eget visuelt unikke bonus-/scattersymbol (egen silhuet, form og farveaccent), så spilleren straks kan se, hvilken bonus man er på vej ind i.",
   "Også i porten: egen tegnet startskærm; desktop 16:9, mobil 9:16 på rigtig telefon og popout; rigtig lyd og musik uden pladsholdere; social mode uden bet/buy/cash; licens skrevet ned; videogennemgang før Submit; RTP 96,0-96,7 %.",
 ];
 

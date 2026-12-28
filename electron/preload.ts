@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld("kontoret", {
   pickAudio: call("pick-audio"),
   listJukebox: call("list-jukebox"),
   readAudio: call("read-audio"),
+  systemStats: call("system-stats"),
   onState: (cb: (s: unknown) => void) => {
     const f = (_e: unknown, s: unknown) => cb(s);
     ipcRenderer.on("kontoret:state", f);

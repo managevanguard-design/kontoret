@@ -1,5 +1,6 @@
 import type * as THREE from "three";
 import type { DeskScreens } from "../ui/screens";
+import type { StudioScreen } from "../ui/studioBoard";
 
 export interface DeskRig {
   deskId: string;
@@ -27,5 +28,7 @@ export interface FloorBuild {
   jukebox: THREE.Group | null;
   desks: DeskRig[];
   pinboard: THREE.Mesh | null;
+  /** Live status screen on the left wall of Floor 1 */
+  studio?: StudioScreen;
   interactives: THREE.Object3D[];
 }
