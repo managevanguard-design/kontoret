@@ -632,7 +632,7 @@ export class Control {
     const own = this.cfg.projectWorkspaces[d.id];
     if (own && fs.existsSync(own)) return;
     const roots = this.gameRoots();
-    for (const r of roots) if (listDir(r).some((e) => e.isDirectory() && d.match!.test(e.name))) return; // already has a folder
+    for (const r of this.gameSearchRoots()) if (listDir(r).some((e) => e.isDirectory() && d.match!.test(e.name))) return; // already has a folder
     const target = roots.find((r) => fs.existsSync(r) && fs.statSync(r).isDirectory());
     if (!target) return;
     try {
@@ -642,6 +642,18 @@ export class Control {
     } catch { /* not writable: the office's own folder is used as before */ }
   }
 
+  /** The produktion folders, and the pf-studio folder above each of them: older games such as Stormwatch lie beside produktion (stormwatch_upload, ...) */
+  private gameSearchRoots(): string[] {
+    const roots = this.gameRoots();
+    return [...roots, ...roots.filter((r) => path.basename(r).toLowerCase() === "produktion").map((r) => path.dirname(r))];
+  }
+
+  /** When several folders beside produktion carry the game's name, the one with the game itself (frontend, START_HER.md, TRIN files) */
+  private bestGameFolder(dirs: string[]): string {
+    const score = (dir: string) => { const n = listDir(dir).map((e) => e.name); return (n.some((x) => /^(frontend|2_frontend)$/i.test(x)) ? 4 : 0) + (n.some((x) => /^START_HER\.md$/i.test(x)) ? 2 : 0) + (n.some((x) => /^TRIN_\d/i.test(x)) ? 1 : 0); };
+    return dirs.map((dir, i) => ({ dir, i, s: score(dir) + (/upload/i.test(path.basename(dir)) ? 0.5 : 0) })).sort((a, b) => b.s - a.s || a.i - b.i)[0].dir;
+  }
+
   /** Config first, then an existing game folder on this computer, then a new folder in the office's own files */
   workspace(d: DeskDef): string {
     const known = this.spaces.get(d.id);
@@ -649,12 +661,12 @@ export class Control {
     const own = this.cfg.projectWorkspaces[d.id];
     let dir = own && fs.existsSync(own) ? own : "";
     if (!dir && d.match) {
-      for (const r of this.gameRoots()) {
-        const hit = listDir(r).find((e) => e.isDirectory() && d.match!.test(e.name));
-        if (!hit) continue;
-        dir = path.join(r, hit.name);
+      for (const r of this.gameSearchRoots()) {
+        const hits = listDir(r).filter((e) => e.isDirectory() && d.match!.test(e.name)).map((e) => path.join(r, e.name));
+        if (!hits.length) continue;
+        dir = hits.length === 1 ? hits[0] : this.bestGameFolder(hits);
         const inner = listDir(dir); // unpacked twice: the game lies one folder further in
-        if (inner.length === 1 && inner[0].isDirectory()) dir = path.join(dir, inner[0].name);
+        if (inner.length === 1 && inner[0].isDirectory() && !/^(2_)?frontend$/i.test(inner[0].name)) dir = path.join(dir, inner[0].name); // a lone frontend folder is part of the game, not a second unpacking
         break;
       }
     }

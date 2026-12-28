@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import { fakeBin } from "./fake-bin.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret-")), out = path.join(dir, "t.mjs");
-await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export * from "./electron/guardianAudit";export * from "./src/shared/router";export * from "./src/shared/registry";export * from "./electron/progress";export * from "./src/shared/gamestart";export * from "./src/shared/pipelineOrchestrator";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
+await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export { storeAlias } from "./electron/localJobs";export * from "./electron/guardianAudit";export * from "./src/shared/router";export * from "./src/shared/registry";export * from "./electron/progress";export * from "./src/shared/gamestart";export * from "./src/shared/pipelineOrchestrator";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
 process.env.NF_PANEL = "18770"; process.env.LOCALAPPDATA = dir;
 const { Control, parseReset, splitReply, audit, brief, route, heavyForGrok, DESKS, progressFor, scanStormwatch, nextStep, stormwatchFixPrompt, orchestratePrompt, CLAUDE_ONE_PASS, stepPrompt, engineFor, isGame } = await import(pathToFileURL(out));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -397,6 +397,46 @@ assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] 
   for (const [tool, cmd] of [[P,"$x = 'out'; Get-ChildItem $x"],[P,"$n = 5"],[P,"Get-ChildItem out -Filter *.png | ForEach-Object { Copy-Item $_.FullName done\\ }"],[P,"Get-ChildItem out | ForEach-Object { \"$($_.Name) $($_.Length)\" }"],[P,"Get-Content $env:LOCALAPPDATA\\NightFerry\\log.txt -Tail 40"],[P,"Get-ChildItem $env:LOCALAPPDATA\\NightFerry -Recurse | Select Name"],[P,"Get-ChildItem out | ForEach-Object { Get-FileHash $_.FullName }"],[B,"ls -la ~"],[B,'grep -il hyperdome "$LOCALAPPDATA/NightFerry/log.txt"']]) check(tool, red, cmd, true);
   console.log("v0.4.6: ~/red, NightFerry, PowerShell-variabler, & $p, Resolve-Path i zip og foreach godkendes kun når de kun læser: bestået");
   console.log("v0.4.5: live-inspektionskommandoer godkendes selv, og vagterne holder: bestået" + (win ? "" : " (relative former; Windows-stier kun på Windows)"));
+}
+// Tuning on top of v0.4.6: a later command after ";" does not receive the names listed outside the project, a pipe still does
+{
+  const { autoAllow } = await import(pathToFileURL(out));
+  const pf = path.join(dir, "pf"), red = path.join(pf, "produktion", "12_redline_duelist"), hyp = path.join(pf, "produktion", "hyperdome");
+  const roots = [path.join(pf, "produktion"), pf];
+  const check = (tool, cwd, cmd, want) => assert.equal(autoAllow(tool, { command: cmd }, { cwd, roots }), want, (want ? "skulle godkendes selv: " : "skulle spørge Peter: ") + cmd);
+  if (process.platform !== "win32") {
+    check("Bash", hyp, 'ls -la "$LOCALAPPDATA/NightFerry/marked"; python ../VAERKSTED/x.py', true);
+    check("Bash", red, 'ls ~/red 2>&1 | head; cd ../VAERKSTED; python --version', true);
+  }
+  check("Bash", hyp, 'ls "$LOCALAPPDATA/NightFerry/marked" | python -c "import sys"', false);
+  check("PowerShell", red, "Get-ChildItem $env:LOCALAPPDATA\\NightFerry | python -", false);
+  check("PowerShell", red, "Get-ChildItem $env:LOCALAPPDATA\\NightFerry | ForEach-Object { Get-Content $_.FullName }", false);
+}
+// v0.4.8: inside a block the later commands reach the names too, and so does "the last argument"
+{
+  const { autoAllow, storeAlias } = await import(pathToFileURL(out));
+  const pf = path.join(dir, "pf"), red = path.join(pf, "produktion", "12_redline_duelist"), scope = { cwd: red, roots: [path.join(pf, "produktion"), pf] }, NF = "$env:LOCALAPPDATA\\NightFerry";
+  for (const cmd of [`Get-ChildItem ${NF} | ForEach-Object { Write-Output x; Get-Content $_.FullName }`, `Get-ChildItem ${NF} | ForEach-Object { Write-Output x\nGet-Content $_.FullName }`, `Get-ChildItem ${NF} | ForEach-Object { "x"; Copy-Item $_.FullName out }`, `Get-ChildItem ${NF}; Get-Content $$`]) assert.equal(autoAllow("PowerShell", { command: cmd }, scope), false, cmd);
+  assert.equal(autoAllow("Bash", { command: 'ls ~/red; cat "$_"' }, scope), false);
+  assert.equal(autoAllow("PowerShell", { command: `Get-ChildItem ${NF}; Get-Content START_HER.md` }, scope), true);
+  if (process.platform === "win32") { // the Store's empty alias is skipped, a real Python behind it is not, and py is left alone
+    const apps = path.join(dir, "Microsoft", "WindowsApps"), old = process.env.PATH; fs.mkdirSync(apps, { recursive: true }); for (const n of ["python.exe", "py.exe"]) fs.writeFileSync(path.join(apps, n), ""); process.env.PATH = apps;
+    assert.deepEqual([storeAlias("python"), storeAlias("python3"), storeAlias("py")], [true, false, false]);
+    fs.mkdirSync(path.join(apps, "PythonSoftwareFoundation.Python.3.12_x")); assert.equal(storeAlias("python"), false); process.env.PATH = old;
+  }
+  console.log("v0.4.8: løkker og sidste argument giver ikke navne videre: bestået");
+}
+// Tuning on top of v0.4.6: a game that lies beside produktion (Stormwatch) is found there, and no new folder is made for it
+{
+  const base = path.join(dir, "side"), prod = path.join(base, "produktion"), root2 = path.join(base, "ws");
+  for (const d of ["produktion/VAERKSTED", "stormwatch_grafik", "stormwatch_upload/2_frontend", "stormwatch_review"]) fs.mkdirSync(path.join(base, d), { recursive: true });
+  const c2 = new Control(root2, { ...cfg, gamesRoot: prod }, { emit() {}, openPath: async () => {}, notify() {} });
+  await c2.start();
+  assert.equal(path.resolve(c2.state().desks.nf_stormwatch.workspacePath), path.resolve(base, "stormwatch_upload"));
+  c2.create("nf_stormwatch", "Start", ["claude"], { pipeline: true });
+  assert.equal(fs.existsSync(path.join(prod, "stormwatch")), false);
+  c2.stop();
+  console.log("Tuning: mapper ved siden af produktion findes, og ;-kommandoer efter et kig udenfor spørger ikke unødigt: bestået");
 }
 c.stop(); assert.ok(JSON.parse(fs.readFileSync(path.join(root, "kontoret-state.json"))).revision > 0);
 try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows can hold a folder a little longer */ }

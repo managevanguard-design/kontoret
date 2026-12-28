@@ -350,8 +350,19 @@ function regexEscape(v: string): boolean {
 }
 
 const CONTENT_HEADS = new Set(["cat", "type", "get-content", "gc", "head", "tail", "rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls"]);
-/** Names found outside the project must not be handed on to something that opens, moves or copies the files */
-const HANDS_ON = /(\||\{|;)\s*(get-content|gc|cat|type|select-string|sls|copy-item|copy|cpi|cp|move-item|move|mi|mv|rename-item|ren|rni|set-content|sc|add-content|ac|python3?|py|node)\b/i;
+/** Names found outside the project must not be handed on to something that opens, moves or copies the files.
+ *  Only a pipe or a loop block hands output on. After ";" (or a PowerShell line break) the next command reads nothing from the one before. */
+const HANDS_ON = /(\||\{)\s*(get-content|gc|cat|type|select-string|sls|copy-item|copy|cpi|cp|move-item|move|mi|mv|rename-item|ren|rni|set-content|sc|add-content|ac|python3?|py|node)\b/i;
+/** Inside a block every command can reach what the block was handed, so there ";" and a new line count as handing on. So does "the last argument" ($_ in Bash, $$ in PowerShell). */
+function handsOn(cmd: string, shell: string): boolean {
+  if (shell === "powershell" ? /\$[$^]/.test(cmd) : /\$(_(?!\w)|\{_)/.test(cmd)) return true;
+  let depth = 0, out = "";
+  for (const c of cmd.replace(/"[^"]*"|'[^']*'/g, "''")) {
+    if (c === "{" || c === "(") depth++; else if (c === "}" || c === ")") depth = Math.max(0, depth - 1);
+    out += (c === ";" || c === "\n") && depth ? "{" : c;
+  }
+  return HANDS_ON.test(out);
+}
 const SHOWS = new Set(["echo", "write-output", "write-host"]);
 
 /** A path outside the project is fine only when the command merely looks, and the path is one of the read-only outside folders */
@@ -614,7 +625,7 @@ export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" |
     if (/^(cd|chdir|set-location|sl|pushd)$/i.test(w[0] ?? "")) { const to = w.slice(1).find((x) => !x.startsWith("-") && !/^\/d$/i.test(x)); if (!to) return parts.length === 1; at = { ...at, cwd: resolveToken(to, at.cwd) ?? at.cwd }; }
     else if (/^popd$/i.test(w[0] ?? "")) return false;
   }
-  if (at.seen!.outside && HANDS_ON.test(cmd.replace(/"[^"]*"|'[^']*'/g, "''").replace(/;/g, shell === "powershell" ? "\n" : ";"))) return false;
+  if (at.seen!.outside && handsOn(cmd, shell)) return false;
   return true;
 }
 

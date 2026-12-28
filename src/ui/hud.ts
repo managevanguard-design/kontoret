@@ -250,6 +250,17 @@ export class Hud {
       box.append(btn("Start", () => api.accept(offer.id).then(() => void this.drawDesk()), "main core"));
       return box;
     }
+    // Waiting for an answer that is no longer there (left over from an earlier version or a lost question): the desk would say "working" forever
+    const stuck = more.tasks.find((t) => t.status === "waiting_owner" && t.createdBy === "owner" && !(t.runner === "local_pc" && !t.job) && !more.asks[t.id]);
+    if (stuck) {
+      box.append(el("p", "sub", "Næste skridt"), el("p", "", "Trinnet venter på et svar, som ikke længere kan gives. Stop det, så kan næste skridt startes igen."));
+      box.append(btn("Stop og prøv igen", async () => {
+        const r = await api.cancel(stuck.id);
+        if (!r.ok) { error.textContent = "Det gik ikke. Prøv igen."; return; }
+        this.coreNote = ""; void this.drawDesk();
+      }, "main core"));
+      return box;
+    }
     if (answer) box.append(this.task(answer, more, api)); // what the helper wants you to see
     box.append(el("p", "sub", "Næste skridt"), el("p", "", n.kind === "wait" && engineFor(n.run, d) === "claude" && this.setup() ? `Trin ${n.step} (${n.name}) venter på, at Claude er klar. Så fortsætter det selv.` : n.next));
     const told = (r: { ok: boolean; error?: string }, ok: string) => { if (r.ok) { this.coreNote = ok; this.statusOpen = false; void this.drawDesk(); } else error.textContent = r.error ?? "Det gik ikke. Prøv igen."; };

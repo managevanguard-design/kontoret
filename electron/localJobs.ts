@@ -23,15 +23,22 @@ export function killTree(p: ChildProcess, now = false): void {
   if (now) spawnSync("taskkill", a, { windowsHide: true, stdio: "ignore", timeout: 5000 });
   else spawn("taskkill", a, { windowsHide: true, stdio: "ignore" }).on("error", () => undefined);
 }
-export const stopJobs = (): void => children.forEach((p) => killTree(p, true));
+let stops = 0;
+export const stopJobs = (): void => { stops++; children.forEach((p) => killTree(p, true)); };
 
+/** Folders that may hold VAERKSTED: the folders above the game, and produktion beside an older game such as stormwatch_upload */
+function workshopSearch(cwd: string): string[] {
+  const up: string[] = [];
+  for (let dir = path.dirname(cwd), i = 0; i < 3; i++, dir = path.dirname(dir)) up.push(dir);
+  return up.flatMap((dir) => [dir, path.join(dir, "produktion")]);
+}
 /** The folder of the workshop above a game, also when the game is not on its board yet */
 export function workshopIn(cwd: string): string | null {
-  for (let dir = path.dirname(cwd), i = 0; i < 3; i++, dir = path.dirname(dir)) { const v = path.join(dir, "VAERKSTED"); if (fs.existsSync(path.join(v, "vaerksted.py"))) return v; }
+  for (const dir of workshopSearch(cwd)) { const v = path.join(dir, "VAERKSTED"); if (fs.existsSync(path.join(v, "vaerksted.py"))) return v; }
   return null;
 }
 function workshopFor(cwd: string): Workshop | null {
-  for (let dir = path.dirname(cwd), i = 0; i < 3; i++, dir = path.dirname(dir)) {
+  for (const dir of workshopSearch(cwd)) {
     const home = path.join(dir, "VAERKSTED"), s = readJson<{ spil: { id: string; mappe?: string }[] }>(path.join(home, "studie.json"));
     const hit = s?.spil?.find((g) => g.mappe && path.resolve(home, g.mappe).toLowerCase() === path.resolve(cwd).toLowerCase());
     if (hit) return { dir: home, game: hit.id };
@@ -82,12 +89,26 @@ function ask(method: "GET" | "POST", url: string, body?: unknown, port = activeP
 /** The workshop's panel starts at 8770 and moves up to 8779 when a port is taken, so every port in that range is asked, each with a short limit */
 const POLL_MS = 4000;
 let activePort = PORT;
+let openWithoutGame = false;
 async function findWorkshop(game: string | null): Promise<any> {
   // All at once: Windows spends two seconds on each closed port. Another program, or a workshop without this game, is passed over.
   const all = await Promise.all(Array.from({ length: 10 }, (_x, n) => ask("GET", "/tilstand", undefined, PORT + n, POLL_MS).catch(() => null)));
   const n = all.findIndex((s) => Array.isArray(s?.spil) && (game === null || s.spil.some((g: { id: string }) => g.id === game)));
+  openWithoutGame = game !== null && n < 0 && all.some((s) => Array.isArray(s?.spil));
   if (n < 0) return null;
   activePort = PORT + n; return all[n];
+}
+
+/** "python" on PATH is only the Microsoft Store's empty alias, which opens the Store. An alias with a real Python behind it is fine, and "py" is never touched: Python's own install manager also lies in WindowsApps. */
+export function storeAlias(cmd: string): boolean {
+  if (!WIN || !/^python3?$/i.test(cmd)) return false;
+  for (const d of (process.env.PATH ?? "").split(path.delimiter)) {
+    const dir = d.trim().replace(/^"|"$/g, ""); if (!dir) continue;
+    try { fs.lstatSync(path.join(dir, `${cmd}.exe`)); } catch { continue; } // lstat, because Windows will not follow an alias
+    if (!/\\microsoft\\windowsapps\\?$/i.test(dir)) return false;
+    try { return !fs.readdirSync(dir).some((n) => /^PythonSoftwareFoundation\.Python/i.test(n)); } catch { return true; }
+  }
+  return false;
 }
 
 /** Where the launcher's output and exit code are written, so a failed start can be read afterwards */
@@ -103,9 +124,15 @@ function launchWorkshop(w: { dir: string }): Launch {
   try { fs.mkdirSync(path.dirname(log), { recursive: true }); if (fs.existsSync(log) && fs.statSync(log).size > 1_000_000) fs.rmSync(log); } catch { /* the log is a help, not a requirement */ }
   const note = (t: string) => { text = (text + t).slice(-20000); try { fs.appendFileSync(log, t); } catch { /* ignore */ } };
   note(`\n=== ${new Date().toISOString()} starter vaerksted.py i ${w.dir}\n`);
-  const own = process.env.LOCALAPPDATA ? ["Python312", "Python313"].map((v) => [path.join(process.env.LOCALAPPDATA!, "Programs", "Python", v, "python.exe"), []] as [string, string[]]) : [];
+  // Installed copies first: "python"/"python3" on PATH is often the Microsoft Store alias in WindowsApps, which must never be started
+  const vers = ["Python312", "Python313", "Python314", "Python311", "Python310"];
+  const own = [
+    ...(process.env.LOCALAPPDATA ? vers.map((v) => path.join(process.env.LOCALAPPDATA!, "Programs", "Python", v, "python.exe")) : []),
+    ...[process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].flatMap((d) => (d ? vers.map((v) => path.join(d, v, "python.exe")) : [])),
+    ...vers.map((v) => "C:\\" + v + "\\python.exe"),
+  ].filter((f) => fs.existsSync(f)).map((f) => [f, []] as [string, string[]]);
   const candidates: [string, string[]][] = WIN
-    ? [["py", ["-3.12"]], ["py", ["-3.13"]], ["py", ["-3"]], ["py", ["-3.14"]], ["python", []], ["python3", []], ...own]
+    ? ([["py", ["-3.12"]], ["py", ["-3.13"]], ["py", ["-3"]], ["py", ["-3.14"]], ...own, ["python", []], ["python3", []]] as [string, string[]][]).filter(([cmd]) => !storeAlias(cmd))
     : [["python3", []], ["python", []]];
   const script = path.join(w.dir, "vaerksted.py");
   // The launcher must never begin to install Python by itself, just as in START_VAERKSTED.bat
@@ -115,7 +142,8 @@ function launchWorkshop(w: { dir: string }): Launch {
     const p = spawn(cmd, [...pre, "-c", "import sys;sys.exit(not((3,10)<=sys.version_info[:2]<=(3,14) and sys.maxsize>2**32))"], { env, windowsHide: true, stdio: "ignore", timeout: 15_000 });
     p.on("error", () => ok(false)); p.on("exit", (c) => ok(c === 0));
   });
-  const run = (cmd: string, pre: string[], again = 0): void => {
+  let restarts = 0; const born = stops;
+  const run = (cmd: string, pre: string[]): void => {
     note(`> ${cmd} ${[...pre, "vaerksted.py", "--uden-vindue"].join(" ")}\n`);
     const p = spawn(cmd, [...pre, script, "--uden-vindue"], { cwd: w.dir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env });
     children.add(p);
@@ -124,7 +152,8 @@ function launchWorkshop(w: { dir: string }): Launch {
     p.on("close", (c) => {
       children.delete(p); if (exited) return;
       note(`[afsluttet med kode ${c}]\n`);
-      if (c === 75 && again < 5) return run(cmd, pre, again + 1); // 75 means: a new version is in place, start me again
+      if (c === 75 && restarts < 5) { restarts++; note("[genstart " + restarts + " af 5]\n"); setTimeout(() => { if (stops === born) run(cmd, pre); else exited = true; }, 1000); return; } // 75 means: a new version is in place, start me again
+      if (c === 75) note("Værkstedet bad om genstart mere end 5 gange. Det startes ikke igen.\n");
       code = c; exited = true;
     });
   };
@@ -147,11 +176,14 @@ export async function openWorkshop(dir: string): Promise<{ url?: string; error?:
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** The game is in studie.json, or there would be no job. The open workshop has read an older list. */
+const unknownGame = (g: string): string => `Værkstedet er åbent, men kender ikke spillet endnu. Luk værkstedet, eller genstart Kontoret, så læser det listen igen. Spillet "${g}" skal stå med sin mappe i VAERKSTED\\studie.json.`;
 function runWorkshop(w: Workshop, h: JobHandlers): RunningJob {
   let stopped = false;
   void (async () => {
     try {
       let up = await findWorkshop(w.game), launch: Launch | null = null;
+      if (!up && openWithoutGame) return h.onDone(false, unknownGame(w.game));
       if (!up) {
         h.onText("Åbner værkstedet");
         launch = launchWorkshop(w);
@@ -161,6 +193,7 @@ function runWorkshop(w: Workshop, h: JobHandlers): RunningJob {
         }
       }
       if (stopped) return h.onDone(false, "Stoppet");
+      if (!up && openWithoutGame) return h.onDone(false, unknownGame(w.game));
       if (!up) {
         const last = launch?.lastLine(), code = launch?.code();
         return h.onDone(false, `Værkstedet kunne ikke åbnes (port ${PORT}–${PORT + 9}).${launch ? ` Starten${code !== null ? ` sluttede med kode ${code}` : ""}${last ? `: ${last}` : ""}. Log: ${launch.log}` : ""} Prøv START_VAERKSTED.bat én gang selv.`);
