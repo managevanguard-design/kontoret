@@ -510,7 +510,8 @@ export class Control {
     this.patch(t, { status: "running", workspacePath: cwd });
     const gone = this.memory.sessions[t.deskId] ? this.memory.dropped[t.deskId] ?? [] : [];
     delete this.memory.dropped[t.deskId];
-    const run: ClaudeRun = new ClaudeRun({
+    let run: ClaudeRun;
+    try { run = new ClaudeRun({
       bin: this.bin!, cwd, prompt: gone.length ? `${t.prompt}\n\n(Lav ikke disse. De er flyttet eller slettet: ${gone.map((x) => `"${x}"`).join(", ")})` : t.prompt, sessionId: this.memory.sessions[t.deskId] ?? null, maxTurns: markedStep(t.prompt) ? Math.max(200, this.cfg.claudeMaxTurns) : this.cfg.claudeMaxTurns, // a whole step is far more than one message
       allow: always, addDirs: this.gameRoots().filter((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" && fs.existsSync(path.dirname(r))).map((r) => path.dirname(r)), roots: this.gameRoots().flatMap((r) => path.basename(path.dirname(r)).toLowerCase() === "pf-studio" ? [r, path.dirname(r)] : [r]), dataDir: path.join(this.root, "claude-bridge", t.deskId),
     }, {
@@ -524,6 +525,10 @@ export class Control {
         if (!this.closing) this.finished(t, desk, r);
       },
     });
+    } catch (e) { // Windows can refuse to start the program at all
+      this.patch(t, { status: "failed", unseen: true, summary: "Claude kunne ikke startes", reply: `${this.bin}: ${e instanceof Error ? e.message : String(e)}` });
+      setImmediate(() => this.tick()); return;
+    }
     this.runs.set(t.id, run);
     const day = now().slice(0, 10); if (this.memory.runDay !== day) Object.assign(this.memory, { runDay: day, runs: 0 });
     this.memory.runs++; this.remember();

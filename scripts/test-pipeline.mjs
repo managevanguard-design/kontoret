@@ -1,21 +1,15 @@
 // One game through all nine steps, exactly as the desk card does it, with a stand-in for Claude: npm test
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fakeBin } from "./fake-bin.mjs";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
-const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "kontoret pipeline ø-"))), out = path.join(dir, "t.mjs"), win = process.platform === "win32";
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "kontoret pipeline ø-"))), out = path.join(dir, "t.mjs");
 await build({ stdin: { contents: 'export * from "./electron/control";export * from "./src/shared/gamestart";export * from "./src/shared/pipelineOrchestrator";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
-const fake = path.resolve("scripts/fake-claude.cjs"), bin = path.join(dir, win ? "claude.exe" : "claude"), log = path.join(dir, "log.txt"), modeFile = path.join(dir, "mode.txt");
-if (win) { // a real .exe is needed: a small one is made with the C# compiler that is part of Windows
-  const cs = path.join(dir, "l.cs");
-  fs.writeFileSync(cs, `using System;using System.Diagnostics;using System.Linq;class P{static int Main(string[] a){var i=new ProcessStartInfo(@"${process.execPath}","\\"${fake.replace(/\\/g, "\\\\")}\\" "+string.Join(" ",a.Select(x=>"\\""+x+"\\"")));i.UseShellExecute=false;var p=Process.Start(i);p.WaitForExit();return p.ExitCode;}}`);
-  execFileSync(path.join(process.env.WINDIR, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), ["/nologo", "/r:System.Core.dll", `/out:${bin}`, cs], { stdio: "inherit" });
-} else { fs.writeFileSync(bin, `#!${process.execPath}\nrequire(${JSON.stringify(fake)})\n`); fs.chmodSync(bin, 0o755); }
+const fake = path.resolve("scripts/fake-claude.cjs"), bin = fakeBin(dir, "claude", fake), log = path.join(dir, "log.txt"), modeFile = path.join(dir, "mode.txt");
 Object.assign(process.env, { KONTORET_TEST: "1", FAKE_LOG: log, FAKE_MODE: modeFile, NF_PANEL: "18790", LOCALAPPDATA: dir });
 const { Control, nextStep, stepPrompt, engineFor, neverStarted, replyPrompt } = await import(pathToFileURL(out));
 
@@ -74,21 +68,41 @@ assert.equal((await press()).ok, true); await settled(6);
 // 7 and 8 run in the workshop. Red points that belong to step 8 do not stop the maths.
 fs.writeFileSync(path.join(prod, "VAERKSTED/studie.json"), JSON.stringify({ spil: [{ id: "pf_020_hyperdome", navn: "Hyperdome", mappe: "../hyperdome", flueben: ["ide"] }] }));
 const rep = path.join(prod, "VAERKSTED/rapporter/pf_020_hyperdome"); fs.mkdirSync(rep, { recursive: true });
-let bad = ["Forside"], started = 0, polls = 0;
-const shop = http.createServer((q, r) => { q.resume().on("end", () => {
-  if (q.method === "POST") { started++; polls = 0; fs.writeFileSync(path.join(rep, "status.json"), JSON.stringify({ punkter: { RTP: { g: "Matematik", ok: true }, Forside: { g: "Upload", ok: !bad.length } } })); return r.end('{"ok":true}'); }
-  r.end(JSON.stringify({ spil: [{ id: "pf_020_hyperdome", daarlige: bad.map((navn) => ({ navn })), naeste: null }], job: started ? { koerer: ++polls < 2, spil: "pf_020_hyperdome", nu: 0, trin: [{ navn: "Alt", status: bad.length ? "fejl" : "ok", tekst: "" }] } : null }));
-}); }).listen(18790, "127.0.0.1");
-assert.deepEqual(await c.openWorkshop(id), { ok: true }); assert.deepEqual(urls, ["http://127.0.0.1:18790/"]);
+// The workshop itself is a Python program that Kontoret starts. It asks for one restart (code 75), and answers on a later port.
+const badFile = path.join(dir, "roed.txt"); fs.writeFileSync(badFile, "Forside");
+fs.writeFileSync(path.join(prod, "VAERKSTED/vaerksted.py"), `import http.server, json, os, sys
+mark, bad, rep = ${JSON.stringify(path.join(dir, "genstartet"))}, ${JSON.stringify(badFile)}, ${JSON.stringify(path.join(rep, "status.json"))}
+print("Værkstedet starter")
+if not os.path.exists(mark):
+    open(mark, "w").close(); sys.exit(75)
+S = {"on": False, "n": 0}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, o):
+        b = json.dumps(o).encode(); self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def red(self): return [x for x in open(bad, encoding="utf-8").read().split() if x]
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.headers.get("X-Noegle") != "abc": return self.out({"ok": False, "fejl": "forkert noegle"})
+        S.update(on=True, n=0)
+        json.dump({"punkter": {"RTP": {"g": "Matematik", "ok": True}, "Forside": {"g": "Upload", "ok": not self.red()}}}, open(rep, "w", encoding="utf-8"))
+        self.out({"ok": True})
+    def do_GET(self):
+        S["n"] += 1
+        self.out({"spil": [{"id": "pf_020_hyperdome", "daarlige": [{"n": x, "d": "mangler"} for x in self.red()], "naeste": None}], "job": {"koerer": S["n"] < 2, "spil": "pf_020_hyperdome", "nu": 0, "trin": [{"navn": "Alt", "status": "nu", "tekst": ""}]} if S["on"] else None})
+http.server.ThreadingHTTPServer(("127.0.0.1", 18793), H).serve_forever()
+`);
+assert.deepEqual(await c.openWorkshop(id), { ok: true }); assert.deepEqual(urls, ["http://127.0.0.1:18793/"]);
 assert.equal((await press()).ok, true); assert.equal(c.detail(id).tasks[0].runner, "local_pc"); await until("trin 7", () => !desk().activeTaskIds.length, 30000);
 console.log("trin 7:", c.detail(id).tasks[0].status, "|", c.detail(id).tasks[0].summary); await settled(7);
 assert.equal((await press()).ok, true); await until("trin 8 rød", () => idle() && c.detail(id).tasks[0].status === "failed", 30000); assert.equal(nextStep(desk()).step, 8);
-bad = []; assert.equal((await press()).ok, true); await settled(8);
+fs.writeFileSync(badFile, ""); assert.equal((await press()).ok, true); await settled(8);
 
 // 9: blocked while a gradient is left, repaired, built, and finished only when the owner says it is sent
 fs.writeFileSync(path.join(game, "spil.css"), ".knap { background: linear-gradient(red, blue); }\n");
 assert.equal((await press()).ok, true); await until("blokeret", () => nextStep(desk()).blocked && !desk().activeTaskIds.length, 30000);
 assert.equal((await press()).ok, true); await settled(9); assert.equal(runs().at(-1).repair, true);
 assert.equal(nextStep(desk()).finished, false); assert.equal(c.submitted(id).ok, true); await wait(200); assert.equal(nextStep(desk()).finished, true); assert.equal(desk().progress.pct, 100);
-c.stop(); shop.close(); await wait(200); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+c.stop(); await wait(800);
+assert.equal(await fetch("http://127.0.0.1:18793/tilstand").then(() => true, () => false), false, "værkstedet lukker sammen med Kontoret"); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 console.log("Pipelinen: alle ni trin fra start til indsendt: bestået"); process.exit(0);

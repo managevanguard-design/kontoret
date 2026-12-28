@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { fakeBin } from "./fake-bin.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret-")), out = path.join(dir, "t.mjs");
 await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export * from "./electron/guardianAudit";export * from "./src/shared/router";export * from "./src/shared/registry";export * from "./electron/progress";export * from "./src/shared/gamestart";export * from "./src/shared/pipelineOrchestrator";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
@@ -180,13 +181,12 @@ http.createServer((q, s) => { if (q.method === "POST") { on = true; return s.end
 }
 
 // The login has run out while the program still says "logged in": the task waits and carries on after a new login
-if (process.platform !== "win32") {
-  const bin = path.join(dir, "claude"), ok = path.join(dir, "logget-ind"), W = path.join(dir, "auth");
-  fs.writeFileSync(bin, `#!${process.execPath}
-const fs = require("fs"); if (process.argv[2] === "auth") process.exit(0);
+{
+  const script = path.join(dir, "login.cjs"), ok = path.join(dir, "logget-ind"), W = path.join(dir, "auth");
+  fs.writeFileSync(script, `const fs = require("fs"); if (process.argv[2] === "auth") process.exit(0);
 const good = fs.existsSync(${JSON.stringify(ok)});
 console.log(JSON.stringify({ type: "result", subtype: "success", is_error: !good, session_id: "s", result: good ? "Klar" : "Failed to authenticate: this login reached its time limit and cannot be renewed. Run \`claude auth login\` to sign in again" }));
-process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`, { mode: 0o755 });
+process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`); const bin = fakeBin(dir, "claude", script);
   const cfg = { grokWebhookUrl: "", grokWebhookSecret: "", driveSyncRoot: "", gamesRoot: "", projectWorkspaces: {}, claudeBin: bin, claudeMaxTurns: 5 }, host = { emit() {}, notify() {}, async openPath() {} };
   let k = new Control(W, cfg, host); await k.start(); await wait(300);
   const id = k.create("nf_hyperdome", "Lav idéen", ["claude"]).taskIds[0]; await wait(900);
@@ -242,7 +242,7 @@ assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] 
     ["r8", "AskUserQuestion", { questions: [{ question: "Hvilken stil?", options: [{ label: "A" }] }] }],
   ];
   fs.writeFileSync(fake, "#!/usr/bin/env node\nimport fs from 'node:fs';\nconst reqs = " + JSON.stringify(reqs) + ";\nlet buf = '';\nprocess.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); const e = JSON.parse(line);\n  if (e.type === 'user') for (const [id, tool, input] of reqs) process.stdout.write(JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: tool, input } }) + '\\n');\n  else if (e.type === 'control_response') fs.appendFileSync(" + JSON.stringify(log) + ", JSON.stringify(e.response) + '\\n');\n} });\n");
-  const fakeSh = path.join(dir, "fake-claude.sh"); fs.writeFileSync(fakeSh, "#!/bin/sh\nexec \"" + process.execPath + "\" \"" + fake + "\" $@\n"); fs.chmodSync(fakeSh, 0o755); // the test has emptied PATH, so name node directly
+  const fakeSh = fakeBin(dir, "fake-claude", fake); // the test has emptied PATH, so name node directly
   const dataDir = path.join(dir, "claude-bridge-test"); fs.mkdirSync(dataDir, { recursive: true });
   const asks = [];
   const run = new ClaudeRun({ bin: fakeSh, cwd, prompt: "Trin 1", sessionId: null, maxTurns: 5, allow: [], addDirs: [], roots: [path.join(base, "produktion"), base], dataDir },

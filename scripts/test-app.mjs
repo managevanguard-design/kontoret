@@ -5,13 +5,9 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fakeBin } from "./fake-bin.mjs";
 
-const win = process.platform === "win32", dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret app ø-")), fake = path.resolve("scripts/fake-claude.cjs"), bin = path.join(dir, win ? "claude.exe" : "claude");
-if (win) {
-  const cs = path.join(dir, "l.cs");
-  fs.writeFileSync(cs, `using System;using System.Diagnostics;using System.Linq;class P{static int Main(string[] a){var i=new ProcessStartInfo(@"${process.execPath}","\\"${fake.replace(/\\/g, "\\\\")}\\" "+string.Join(" ",a.Select(x=>"\\""+x+"\\"")));i.UseShellExecute=false;var p=Process.Start(i);p.WaitForExit();return p.ExitCode;}}`);
-  execFileSync(path.join(process.env.WINDIR, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), ["/nologo", "/r:System.Core.dll", `/out:${bin}`, cs], { stdio: "inherit" });
-} else { fs.writeFileSync(bin, `#!${process.execPath}\nrequire(${JSON.stringify(fake)})\n`); fs.chmodSync(bin, 0o755); }
+const win = process.platform === "win32", dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret app ø-")), fake = path.resolve("scripts/fake-claude.cjs"), bin = fakeBin(dir, "claude", fake);
 const ws = path.join(dir, "ws"), prod = path.join(dir, "pf-studio", "produktion"), log = path.join(dir, "log.txt");
 fs.mkdirSync(ws); fs.mkdirSync(path.join(prod, "VAERKSTED"), { recursive: true }); fs.writeFileSync(path.join(prod, "VAERKSTED/studie.json"), '{"spil":[]}');
 fs.writeFileSync(path.join(ws, "kontoret.config.json"), JSON.stringify({ gamesRoot: prod, claudeBin: bin }));
