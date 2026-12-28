@@ -96,3 +96,11 @@ Et script, Claude selv har skrevet i projektet, kan køre uden at spørge.
 - `acceptEdits` bruges ikke, fordi den også godkender sletning. Rettelser i spillets mappe er tilladt; resten spørger.
 - Ingen prøvebesked efter en forbrugspause. Den næste opgave i køen er selv prøven.
 - Findes der en `ANTHROPIC_API_KEY` på pc’en, bruges den ikke. Kontoret kører kun på abonnementet.
+
+## v0.4.7: porten efter hvert trin
+
+- Et trin er bygget, når `TRIN_n.md` findes, eller når hjælperen har meldt det færdigt. Så venter det på Peters ja og kan ikke køres igen ved en fejl. Et ja huskes i `kontoret-memory.json` (`passed`, `built`).
+- Kortet viser hele spørgsmålet og har et svarfelt. Svaret går tilbage til samme trin.
+- Trin 3: beskeden til Grok kan kopieres, og "Grok har leveret" lukker trinnet, hvis Grok ikke selv skriver `status.json`.
+- Trin 7 er grønt, når matematikpunkterne i værkstedets rapport er grønne. Resten hører til trin 8.
+- Prøver: `npm test` (styringslaget og alle ni trin) og `node scripts/test-app.mjs [sti til Kontoret.exe]` (de rigtige knapper). `.github/workflows/windows.yml` kører begge på Windows ved hvert push og bygger den bærbare app.

@@ -166,7 +166,9 @@ function runWorkshop(w: Workshop, h: JobHandlers): RunningJob {
         return h.onDone(false, `Værkstedet kunne ikke åbnes (port ${PORT}–${PORT + 9}).${launch ? ` Starten${code !== null ? ` sluttede med kode ${code}` : ""}${last ? `: ${last}` : ""}. Log: ${launch.log}` : ""} Prøv START_VAERKSTED.bat én gang selv.`);
       }
       const r = await ask("POST", "/start", { spil: w.game, job: "alt" });
-      if (r.ok === false) return h.onDone(/intet er ændret/.test(r.fejl ?? ""), r.fejl || "Værkstedet er optaget af et andet spil.");
+      // The workshop may already be busy with this very game. Then its work is followed, not refused.
+      const own = r.ok === false && !r.fejl ? await ask("GET", "/tilstand").catch(() => null) : null;
+      if (r.ok === false && !(own?.job?.koerer && own.job.spil === w.game)) return h.onDone(/intet er ændret/.test(r.fejl ?? ""), r.fejl || "Værkstedet er optaget af et andet spil.");
       for (let silent = 0; ;) {
         await wait(2500);
         // Heavy maths can keep the workshop from answering for a while. Only a long silence means it is gone.
