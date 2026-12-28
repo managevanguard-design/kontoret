@@ -28,7 +28,7 @@ export const claudeLine = (s: KontoretState): string => {
 /** Is the helper connected, and if not, what is missing? */
 function link(s: KontoretState, r: Runner): [text: string, colour: "g-green" | "g-yellow" | "g-red"] {
   if (r === "local_pc") return [s.localPc.openTasks ? "I gang" : "Klar", "g-green"];
-  if (r === "grok") return s.grok.connected ? [s.grok.activeTasks ? "Arbejder" : s.grok.webhookConfigured ? "Webhook sat op" : "Via Drive", "g-green"] : ["Mangler webhook", "g-red"];
+  if (r === "grok") return s.grok.connected ? [s.grok.activeTasks ? "Arbejder" : s.grok.webhookConfigured ? "Webhook sat op" : "Via Drive", "g-green"] : [s.grok.missing === "secret" ? "Mangler nøgle" : "Mangler webhook", "g-red"];
   const c = s.claude;
   if (!c.installed) return ["Ikke installeret", "g-red"];
   if (c.loggedIn === false) return ["Logget ud", "g-red"];
@@ -147,7 +147,7 @@ export class Hud {
 
   private grokSetup(): HTMLElement | null {
     const api = window.kontoret; if (!api || !this.state || this.state.grok.connected) return null;
-    return el("div", "note", "Grok er ikke koblet til. Opgaver bliver lagt i en mappe, til du har udfyldt grokWebhookUrl i kontoret.config.json.", row(btn("Åbn indstillinger", () => api.openConfig(), "main"), btn("Tjek igen", () => api.reloadConfig())));
+    return el("div", "note", this.state.grok.missing === "secret" ? "Grok mangler sin nøgle. Adressen er udfyldt, men miljøvariablen ROUTINE_WEBHOOK_SECRET er ikke sat på pc'en. Sæt den, og genstart Kontoret. Til da bliver opgaver lagt i en mappe." : "Grok er ikke koblet til. Opgaver bliver lagt i en mappe, til du har udfyldt grokWebhookUrl i kontoret.config.json.", row(btn("Åbn indstillinger", () => api.openConfig(), "main"), btn("Tjek igen", () => api.reloadConfig())));
   }
 
   private task(t: Task, more: DeskDetail, api: KontoretNative): HTMLElement {

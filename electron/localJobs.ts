@@ -65,14 +65,71 @@ function workshopKey(): string {
     .flatMap((d) => (d ? [path.join(d, "noegle.txt")] : [])).filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
   return files[0] ? fs.readFileSync(files[0], "utf8").trim() : "";
 }
-function ask(method: "GET" | "POST", url: string, body?: unknown): Promise<any> {
+function ask(method: "GET" | "POST", url: string, body?: unknown, port = activePort, timeout = 60_000): Promise<any> {
   return new Promise((ok, no) => {
     const key = method === "POST" ? workshopKey() : "";
-    const req = http.request({ host: HOST, port: PORT, path: url, method, timeout: 60_000, headers: method === "POST" ? { "X-Noegle": key, "Content-Type": "application/json" } : {} }, (res) => {
+    const req = http.request({ host: HOST, port, path: url, method, timeout, headers: method === "POST" ? { "X-Noegle": key, "Content-Type": "application/json" } : {} }, (res) => {
       let d = ""; res.setEncoding("utf8").on("data", (x) => { d += x; }).on("end", () => { try { ok(JSON.parse(d)); } catch { no(new Error("Værkstedet svarede ikke rigtigt")); } });
     });
     req.on("error", no); req.on("timeout", () => req.destroy(new Error("Værkstedet svarer ikke"))); req.end(body ? JSON.stringify(body) : undefined);
   });
+}
+/** The workshop's panel starts at 8770 and moves up to 8779 when a port is taken, so every port in that range is asked, each with a short limit */
+const POLL_MS = 4000;
+let activePort = PORT;
+async function findWorkshop(game: string): Promise<any> {
+  // All at once: Windows spends two seconds on each closed port. Another program, or a workshop without this game, is passed over.
+  const all = await Promise.all(Array.from({ length: 10 }, (_x, n) => ask("GET", "/tilstand", undefined, PORT + n, POLL_MS).catch(() => null)));
+  const n = all.findIndex((s) => Array.isArray(s?.spil) && s.spil.some((g: { id: string }) => g.id === game));
+  if (n < 0) return null;
+  activePort = PORT + n; return all[n];
+}
+
+/** Where the launcher's output and exit code are written, so a failed start can be read afterwards */
+function launchLog(): string {
+  const base = process.env.KONTORET_WORKSPACE || (WIN ? path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Kontoret") : path.join(os.homedir(), ".kontoret"));
+  return path.join(base, "logs", "vaerksted-launch.log");
+}
+interface Launch { log: string; exited: () => boolean; lastLine: () => string; code: () => number | null }
+/** Starts vaerksted.py directly with Python. START_VAERKSTED.bat ends in "pause" and asks before installing Python, which a hidden window can never answer. */
+function launchWorkshop(w: Workshop): Launch {
+  const log = launchLog();
+  let text = "", exited = false, code: number | null = null;
+  try { fs.mkdirSync(path.dirname(log), { recursive: true }); if (fs.existsSync(log) && fs.statSync(log).size > 1_000_000) fs.rmSync(log); } catch { /* the log is a help, not a requirement */ }
+  const note = (t: string) => { text = (text + t).slice(-20000); try { fs.appendFileSync(log, t); } catch { /* ignore */ } };
+  note(`\n=== ${new Date().toISOString()} starter vaerksted.py i ${w.dir}\n`);
+  const own = process.env.LOCALAPPDATA ? ["Python312", "Python313"].map((v) => [path.join(process.env.LOCALAPPDATA!, "Programs", "Python", v, "python.exe"), []] as [string, string[]]) : [];
+  const candidates: [string, string[]][] = WIN
+    ? [["py", ["-3.12"]], ["py", ["-3.13"]], ["py", ["-3"]], ["py", ["-3.14"]], ["python", []], ["python3", []], ...own]
+    : [["python3", []], ["python", []]];
+  const script = path.join(w.dir, "vaerksted.py");
+  // The launcher must never begin to install Python by itself, just as in START_VAERKSTED.bat
+  const env = { ...process.env, PYTHONUTF8: "1", PYTHONUNBUFFERED: "1", PYTHON_MANAGER_AUTOMATIC_INSTALL: "false" };
+  /** The same test as in START_VAERKSTED.bat: Python 3.10 to 3.14, 64 bit */
+  const fits = (cmd: string, pre: string[]) => new Promise<boolean>((ok) => {
+    const p = spawn(cmd, [...pre, "-c", "import sys;sys.exit(not((3,10)<=sys.version_info[:2]<=(3,14) and sys.maxsize>2**32))"], { env, windowsHide: true, stdio: "ignore", timeout: 15_000 });
+    p.on("error", () => ok(false)); p.on("exit", (c) => ok(c === 0));
+  });
+  const run = (cmd: string, pre: string[], again = 0): void => {
+    note(`> ${cmd} ${[...pre, "vaerksted.py", "--uden-vindue"].join(" ")}\n`);
+    const p = spawn(cmd, [...pre, script, "--uden-vindue"], { cwd: w.dir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env });
+    children.add(p);
+    p.stdout!.setEncoding("utf8").on("data", note); p.stderr!.setEncoding("utf8").on("data", note);
+    p.on("error", (e) => { children.delete(p); exited = true; note(`${cmd} kunne ikke startes: ${e.message}\n`); });
+    p.on("close", (c) => {
+      children.delete(p); if (exited) return;
+      note(`[afsluttet med kode ${c}]\n`);
+      if (c === 75 && again < 5) return run(cmd, pre, again + 1); // 75 means: a new version is in place, start me again
+      code = c; exited = true;
+    });
+  };
+  const start = async (): Promise<void> => {
+    for (const [cmd, pre] of candidates) if (await fits(cmd, pre)) return run(cmd, pre);
+    exited = true; note("Python 3.10 til 3.14 (64 bit) blev ikke fundet.\n");
+  };
+  if (!fs.existsSync(script)) { exited = true; note(`${script} findes ikke.\n`); }
+  else void start();
+  return { log, exited: () => exited, code: () => code, lastLine: () => text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("===") && !l.startsWith("> ") && !l.startsWith("[afsluttet")).at(-1) ?? "" };
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -80,20 +137,29 @@ function runWorkshop(w: Workshop, h: JobHandlers): RunningJob {
   let stopped = false;
   void (async () => {
     try {
-      let up = await ask("GET", "/tilstand").catch(() => null);
+      let up = await findWorkshop(w.game), launch: Launch | null = null;
       if (!up) {
         h.onText("Åbner værkstedet");
-        const p = WIN ? spawn("cmd.exe", ["/d", "/c", "START_VAERKSTED.bat", "--uden-vindue"], { cwd: path.dirname(w.dir), windowsHide: true, stdio: "ignore" }) : spawn("python3", ["vaerksted.py", "--uden-vindue"], { cwd: w.dir, stdio: "ignore" });
-        children.add(p); p.on("error", () => undefined); p.on("close", () => children.delete(p));
-        for (let i = 0; i < 60 && !up && !stopped; i++) { await wait(1500); up = await ask("GET", "/tilstand").catch(() => null); }
+        launch = launchWorkshop(w);
+        for (let i = 0; i < 60 && !up && !stopped; i++) {
+          await wait(1500); if (stopped) break; up = await findWorkshop(w.game);
+          if (!up && launch.exited()) break; // the launcher has ended without opening the panel
+        }
       }
       if (stopped) return h.onDone(false, "Stoppet");
-      if (!up) return h.onDone(false, "Værkstedet kunne ikke åbnes. Prøv START_VAERKSTED.bat én gang selv.");
+      if (!up) {
+        const last = launch?.lastLine(), code = launch?.code();
+        return h.onDone(false, `Værkstedet kunne ikke åbnes (port ${PORT}–${PORT + 9}).${launch ? ` Starten${code !== null ? ` sluttede med kode ${code}` : ""}${last ? `: ${last}` : ""}. Log: ${launch.log}` : ""} Prøv START_VAERKSTED.bat én gang selv.`);
+      }
       const r = await ask("POST", "/start", { spil: w.game, job: "alt" });
       if (r.ok === false) return h.onDone(/intet er ændret/.test(r.fejl ?? ""), r.fejl || "Værkstedet er optaget af et andet spil.");
-      for (;;) {
+      for (let silent = 0; ;) {
         await wait(2500);
-        const s = await ask("GET", "/tilstand"), j = s.job, g = s.spil?.find((x: { id: string }) => x.id === w.game);
+        // Heavy maths can keep the workshop from answering for a while. Only a long silence means it is gone.
+        const s = await ask("GET", "/tilstand", undefined, activePort, POLL_MS).catch((e: Error) => { if (++silent >= 20) throw e; return null; });
+        if (!s) continue;
+        silent = 0;
+        const j = s.job, g = s.spil?.find((x: { id: string }) => x.id === w.game);
         if (j?.koerer && j.spil === w.game) {
           if (stopped) { await ask("POST", "/stop", { spil: w.game }); return h.onDone(false, "Stoppet"); }
           const now = j.trin?.find((t: { status: string }) => t.status === "nu") ?? j.trin?.[j.nu ?? 0]; if (now) h.onText(`${now.navn}${now.tekst ? `: ${now.tekst}` : ""}`);

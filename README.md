@@ -29,6 +29,8 @@ Hvert bord er en mappe, som Claude, Grok og Lokal PC deler. Man vælger pr. opga
 - **Claude**: den lokale Claude Code på ejerens eget login. Én ad gangen. Den må læse og rette i spillets mappe. Alt andet spørger den om i panelet.
 - **Grok**: webhook, ellers en fil i `grok-bridge/outbox/`. Leverancer kopieres til `<spil>/_incoming/grok/<taskId>/`.
 - **Mangler Grok webhook?** Vælg Grok på bordet, og tryk "Åbn indstillinger". Udfyld `grokWebhookUrl`, gem, og tryk "Tjek igen".
+- **Mangler Grok nøgle?** Webhooken kræver også miljøvariablen `ROUTINE_WEBHOOK_SECRET`. Genstart Kontoret, når den er sat.
+- **Starter værkstedet ikke?** Se `logs/vaerksted-launch.log` i `%APPDATA%\Kontoret`.
 - **Lokal PC**: åbner mappen, og opgaven venter, til man trykker Færdig.
 - **Forbrugsgrænse**: køen bliver liggende og fortsætter selv. Egnede opgaver kan sendes til Grok.
 - **Udgivelse, priser, beskeder og køb** kræver altid Godkend.

@@ -85,7 +85,9 @@ const rep = path.join(dir, "produktion/VAERKSTED/rapporter/pf_005_neon_katana");
 fs.writeFileSync(path.join(rep, "status.json"), JSON.stringify({ flueben: ["grafik", "ide", "lyd", "stil", "telefon"], punkter: { "Spillet kan bygges": { g: "Spil", ok: true }, RTP: { g: "Matematik", ok: true } } }));
 pr = progressFor(defs.nf_paused, null, R); assert.deepEqual([pr.step, pr.pct], [9, 89]);
 assert.equal(c.state().desks.nf_malecon.active, true); assert.equal(c.state().desks.nf_grok_visuals.active, false);
-assert.equal(c.state().grok.connected, false); c.reconfigure("https://eksempel.dk/hook", ""); await wait(120); assert.equal(c.state().grok.connected, true); c.reconfigure("", "");
+assert.equal(c.state().grok.connected, false); // v0.4.6: the webhook counts only when the address and the secret are both there
+c.reconfigure("https://eksempel.dk/hook", ""); await wait(120); assert.equal(c.state().grok.connected, false); assert.equal(c.state().grok.webhookConfigured, false); assert.equal(c.state().grok.missing, "secret");
+c.reconfigure("https://eksempel.dk/hook", "hemmelig"); await wait(120); assert.equal(c.state().grok.connected, true); assert.equal(c.state().grok.webhookConfigured, true); assert.ok(!JSON.stringify(c.state()).includes("hemmelig")); c.reconfigure("", "");
 // Traffic light and queue
 const usage = () => JSON.parse(fs.readFileSync(path.join(root, "usage-state.json")));
 c.setGrok("red"); const held = c.create("nf_redline", "Research om dueller", ["grok"], { hold: true }).taskIds[0]; await wait(120);
@@ -107,6 +109,23 @@ assert.equal(c.create("nf_stormwatch", "", ["local_pc"], { job: "rm -rf" }).ok, 
 c.create("nf_stormwatch", "", ["local_pc"], { job: "vaerksted" }); await wait(6500);
 assert.deepEqual(started, { key: "abc", spil: "pf_001", job: "alt" });
 assert.equal(c.detail("nf_stormwatch").tasks[0].summary, "Alt er grønt. Næste: Lyt til lyden"); shop.close();
+// The workshop itself: started with Python, moved to a later port, restarted on code 75, and silent for a moment
+if (process.platform !== "win32") {
+  const V = path.join(dir, "produktion/VAERKSTED"), mark = path.join(dir, "genstartet"), bin = path.join(dir, "bin"), oldPath = process.env.PATH; await wait(300);
+  fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, "python3"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(dir, "falsk.mjs")}" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(V, "vaerksted.py"), "");
+  fs.writeFileSync(path.join(dir, "falsk.mjs"), `import http from "node:http";import fs from "node:fs";
+if (process.argv[2] === "-c") process.exit(0);
+console.log("Starter");
+if (!fs.existsSync(${JSON.stringify(mark)})) { fs.writeFileSync(${JSON.stringify(mark)}, ""); process.exit(75); }
+let n = 0, on = false;
+http.createServer((q, s) => { if (q.method === "POST") { on = true; return s.end('{"ok":true}'); } if (on && ++n === 1) return s.destroy(); s.end(JSON.stringify({ job: n === 2 ? { koerer: true, spil: "pf_001", trin: [] } : {}, spil: [{ id: "pf_001", daarlige: [], naeste: { titel: "Lyt" } }] })); }).listen(18773, "127.0.0.1");`);
+  process.env.PATH = bin; process.env.KONTORET_WORKSPACE = path.join(dir, "log");
+  const id = c.create("nf_stormwatch", "", ["local_pc"], { job: "vaerksted" }).taskIds[0]; await wait(16000);
+  const t = c.detail("nf_stormwatch").tasks.find((x) => x.id === id); assert.equal(t.status, "done", JSON.stringify(t)); assert.equal(t.summary, "Alt er grønt. Næste: Lyt");
+  const l = fs.readFileSync(path.join(dir, "log/logs/vaerksted-launch.log"), "utf8"); assert.match(l, /afsluttet med kode 75/); assert.equal(l.match(/> python3/g).length, 2);
+  process.env.PATH = oldPath ?? ""; delete process.env.KONTORET_WORKSPACE; console.log("Værkstedet: port 18773, genstart og kort tavshed: bestået");
+}
 
 
 // Stormwatch pre-flight scanner: clean fixture vs. failing fixture, and step 9 blocking
@@ -277,7 +296,6 @@ assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] 
   ];
   for (const [tool, cwd, cmd] of rel) check(tool, cwd, cmd, true);
   const relAsks = [
-    ["Bash", red, "ls ~/red 2>&1 | head"],
     ["Bash", red, "ls ../../../../etc"],
     ["Bash", red, "rm -rf ../VAERKSTED"],
     ["PowerShell", red, "Get-ChildItem ../VAERKSTED | ForEach-Object { $_.Delete() }"],
@@ -324,6 +342,60 @@ assert.equal(brief(audit({ state: c.state(), tasks: old, broken: ["nf_redline"] 
   assert.equal(autoAllow("Read", { file_path: path.join(dir, "Downloads", "udenfor.txt") }, { cwd: red, roots }), false);
   assert.equal(autoAllow("Write", { file_path: path.join(dir, "Downloads", "udenfor.txt") }, { cwd: red, roots }), false);
   assert.equal(autoAllow("Edit", { file_path: path.join(red, ".claude", "settings.json") }, { cwd: red, roots }), false);
+  // v0.4.6: the remaining read-only Windows commands from 28 Dec, including Redline's waiting "ls ~/red" and the 10:42 commands
+  const vk = path.join(pf, "produktion", "VAERKSTED"), nf = path.join(process.env.LOCALAPPDATA, "NightFerry"), py = path.join(process.env.LOCALAPPDATA, "Programs", "Python", "Python312", "python.exe");
+  const allow046 = [
+    ["Bash", red, "ls ~/red 2>&1 | head"],
+    ["PowerShell", red, "Test-Path ~/red"],
+    ["Bash", hyp, 'ls -la "$LOCALAPPDATA/NightFerry/marked" 2>&1; ls ../VAERKSTED/viden'],
+    ["Bash", hyp, 'ls "$LOCALAPPDATA/NightFerry"; ls ../../math-sdk/env/Scripts/python.exe 2>&1; which node py 2>&1'],
+    ["Bash", hyp, 'ls "$LOCALAPPDATA/NightFerry/designs" | head -40; grep -ril "hyperdome\\|zero-g" "$LOCALAPPDATA/NightFerry/designs" 2>/dev/null | head; ls ../../spilkasse | head -30'],
+    ["PowerShell", red, "Get-ChildItem frontend\\g1\\f,frontend\\g1\\s | Select Name,Length; Add-Type -A System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead((Resolve-Path frontend\\g1\\a_hoej.zip)); $z.Entries | Select FullName,Length | Format-Table -AutoSize | Out-String -Width 200; $z.Dispose()"],
+    ["PowerShell", red, "$v='" + vk + "'; Get-ChildItem $v | Select Name,Length; Get-ChildItem $v -Recurse -File -Include *skarp*,*upscale*,*4x*,*esrgan* -ErrorAction SilentlyContinue | Select FullName,Length | Format-Table -AutoSize | Out-String -Width 250"],
+    ["PowerShell", red, "$v='" + vk + "'; Get-Content $v\\test\\skarpere.py; Get-ChildItem $v\\test | Select Name,Length"],
+    ["PowerShell", red, "$v='" + vk + "'; Get-Content $v\\vaerksted.py | Select -Skip 380 -First 30; python --version; python -c \"import ncnn,cv2,numpy;print('ncnn ok',cv2.__version__)\""],
+    ["PowerShell", red, "$v='" + vk + "'; Get-Command py,python3,node,ffmpeg -ErrorAction SilentlyContinue | Select Name,Source; Get-ChildItem $env:LOCALAPPDATA -Directory -Filter *nf* -ErrorAction SilentlyContinue | Select FullName; Get-ChildItem $env:USERPROFILE -Force -Directory | Select Name"],
+    ["PowerShell", neon, "$f='frontend\\lib\\nf.css'; (Get-Item $f).Length; $c=Get-Content $f; $c.Count; foreach($i in 0..($c.Count-1)){ $n=([regex]::Matches($c[$i],'gradient\\(')).Count; if($n){ \"L$($i+1): $n gradients, len $($c[$i].Length)\" } }; Get-ChildItem -Recurse -File frontend -Include *.css,*.js,*.html | Select-String -Pattern 'gradient\\(' -List | ForEach-Object Path"],
+    ["PowerShell", neon, 'Get-Command py,python3,node,magick -ErrorAction SilentlyContinue | Select-Object Name,Source; Get-ChildItem "$env:LOCALAPPDATA\\Programs\\Python" -ErrorAction SilentlyContinue | Select-Object Name; Get-Content START_VAERKSTED.bat'],
+    ["PowerShell", neon, '$p="$env:LOCALAPPDATA\\Programs\\Python\\Python312\\python.exe"; & $p --version; & $p -c "import PIL;print(PIL.__version__)"; Get-ChildItem -Name frontend\\g1\\f; Get-Content grafik\\kort.py -TotalCount 30'],
+    ["PowerShell", red, 'Get-ChildItem "' + nf + '"'],
+  ];
+  for (const [tool, cwd, cmd] of allow046) check(tool, cwd, cmd, true);
+  const ask046 = [
+    ["Bash", red, "ls ~/.ssh"],
+    ["Bash", red, "ls ~/red/.ssh"],
+    ["Bash", red, "cat ~/red/../.ssh/id_rsa"],
+    ["Bash", red, "cat ~/.claude/.credentials.json"],
+    ["Bash", red, "rm -rf ~/red"],
+    ["Bash", red, "echo x > ~/red/a.txt"],
+    ["Bash", hyp, 'echo x > "$LOCALAPPDATA/NightFerry/a.txt"'],
+    ["Bash", hyp, 'rm -rf "$LOCALAPPDATA/NightFerry"'],
+    ["Bash", hyp, 'cat "$LOCALAPPDATA/NightFerry/noegle.txt"'],
+    ["PowerShell", red, 'Remove-Item -Recurse "$env:LOCALAPPDATA\\NightFerry"'],
+    ["PowerShell", red, "Get-ChildItem $env:USERPROFILE -Recurse -Force"],
+    ["PowerShell", red, "Get-ChildItem $env:USERPROFILE\\.ssh"],
+    ["PowerShell", red, "Get-Content $env:USERPROFILE\\.ssh\\id_rsa"],
+    ["PowerShell", red, '$v="$env:USERPROFILE\\.ssh"; Get-ChildItem $v'],
+    ["PowerShell", red, "$v='" + vk + "'; Remove-Item -Recurse $v"],
+    ["PowerShell", red, "$v=(Remove-Item out); Get-ChildItem $v"],
+    ["PowerShell", red, "Get-ChildItem \"" + path.join(path.dirname(path.dirname(pf))) + "\" -Filter *redline* -Recurse -Depth 3"],
+    ["PowerShell", neon, '$p="cmd.exe"; & $p /c dir'],
+    ["PowerShell", neon, "& $p --version"],
+    ["PowerShell", neon, '$p="' + py + '"; & $p -c "import os;os.remove(1)"'],
+    ["PowerShell", neon, '$p="' + py + '"; & $p -m pip install pillow'],
+    ["PowerShell", neon, "foreach ($f in Get-ChildItem) { Remove-Item $f }"],
+    ["PowerShell", neon, "foreach ($i in 0..3) { Set-Content a.txt x }"],
+    ["PowerShell", neon, "foreach ($i in 0..3) { $(Remove-Item out) }"],
+    ["PowerShell", red, '$z=[IO.Compression.ZipFile]::OpenRead((Resolve-Path "' + path.join(path.dirname(path.dirname(pf)), "x.zip") + '"))'],
+    ["PowerShell", red, "$z=[IO.Compression.ZipFile]::OpenRead((Remove-Item out))"],
+  ];
+  for (const [tool, cwd, cmd] of ask046) check(tool, cwd, cmd, false);
+  for (const [tool, cmd] of [[P,"$x = calc"],[P,"$x = .\\ond.exe"],[P,"$c = Get-Content liste.txt; Copy-Item a \"$($c)\""],[P,"Get-Content liste.txt | ForEach-Object { Copy-Item a $_ }"],[P,"Get-Content liste.txt | ForEach-Object { Set-Content \"$($_.Trim())\" x }"],
+[P,"foreach ($d in '/home/u/.ssh') { Get-Content \"$($d)/id_rsa\" }"],[P,"'/home/u/.ssh/id_rsa' | Get-Content"],[P,"'/home/u/.ssh/id_rsa' | ForEach-Object { Get-Content $_ }"],[P,"Get-ChildItem ~/red | ForEach-Object { Move-Item $_.FullName out }"],
+[P,"Get-Content $env:LOCALAPPDATA\\NightFerry\\*"],[P,"Get-ChildItem $env:LOCALAPPDATA\\NightFerry | Get-Content"],[P,"Get-ChildItem $env:LOCALAPPDATA\\NightFerry | Select-String ."],[P,"Get-ChildItem $env:LOCALAPPDATA\\NightFerry | ForEach-Object { Get-Content $_.FullName }"],[P,"$n=\"$env:LOCALAPPDATA\\NightFerry\"; Get-ChildItem $n | % { gc $_ }"],
+[B,'cat "$LOCALAPPDATA/NightFerry/"*'],[B,'cat "$LOCALAPPDATA/NightFerry/"n?egle.txt'],[B,'grep -r . "$LOCALAPPDATA/NightFerry"'],[B,'rg . "$LOCALAPPDATA/NightFerry"'],[B,"find . -fprint ~/red/x"],[B,"tree -o ~/red/x"],[B,"ls -laR ~"],[P,"Get-ChildItem ~ -Depth 4"],[P,"Get-ChildItem ~ -rec"],[P,"dir ~ /s"]]) check(tool, red, cmd, false);
+  for (const [tool, cmd] of [[P,"$x = 'out'; Get-ChildItem $x"],[P,"$n = 5"],[P,"Get-ChildItem out -Filter *.png | ForEach-Object { Copy-Item $_.FullName done\\ }"],[P,"Get-ChildItem out | ForEach-Object { \"$($_.Name) $($_.Length)\" }"],[P,"Get-Content $env:LOCALAPPDATA\\NightFerry\\log.txt -Tail 40"],[P,"Get-ChildItem $env:LOCALAPPDATA\\NightFerry -Recurse | Select Name"],[P,"Get-ChildItem out | ForEach-Object { Get-FileHash $_.FullName }"],[B,"ls -la ~"],[B,'grep -il hyperdome "$LOCALAPPDATA/NightFerry/log.txt"']]) check(tool, red, cmd, true);
+  console.log("v0.4.6: ~/red, NightFerry, PowerShell-variabler, & $p, Resolve-Path i zip og foreach godkendes kun når de kun læser: bestået");
   console.log("v0.4.5: live-inspektionskommandoer godkendes selv, og vagterne holder: bestået" + (win ? "" : " (relative former; Windows-stier kun på Windows)"));
 }
 c.stop(); assert.ok(JSON.parse(fs.readFileSync(path.join(root, "kontoret-state.json"))).revision > 0);

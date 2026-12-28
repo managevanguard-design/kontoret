@@ -228,7 +228,8 @@ export class Control {
 
   /** The owner has filled in the webhook. A new Drive folder takes effect at the next start. */
   reconfigure(url: string, secret: string): void { this.cfg = { ...this.cfg, grokWebhookUrl: url, grokWebhookSecret: secret }; this.save(); }
-  private get webhook(): boolean { return /^https?:\/\//.test(this.cfg.grokWebhookUrl); }
+  /** The webhook only works when both the address and the secret from the environment variable are there. The secret itself is never shown. */
+  private get webhook(): boolean { return /^https?:\/\//.test(this.cfg.grokWebhookUrl) && this.cfg.grokWebhookSecret.trim().length > 0; }
 
   /** Reads again how far the games are. True when something moved. */
   private look(): boolean {
@@ -512,7 +513,7 @@ export class Control {
     return {
       schemaVersion: SCHEMA, revision: this.revision, updatedAt: now(), writer: "electron",
       claude: { installed: Boolean(this.bin), loggedIn: this.login, cooldown: cool, cooldownSince: this.memory.cooldownSince, resetsAt: this.memory.resetsAt, runningTaskIds: [...this.runs.keys()], queued: open("claude").filter((t) => t.status === "queued" || t.status === "cooldown_hold").length },
-      grok: { transport: this.webhook ? "webhook" : "drive", webhookConfigured: this.webhook, connected: this.webhook || Boolean(this.cfg.driveSyncRoot), activeTasks: open("grok").length },
+      grok: { transport: this.webhook ? "webhook" : "drive", webhookConfigured: this.webhook, missing: this.webhook ? null : /^https?:\/\//.test(this.cfg.grokWebhookUrl) ? "secret" : "url", connected: this.webhook || Boolean(this.cfg.driveSyncRoot), activeTasks: open("grok").length },
       localPc: { openTasks: open("local_pc").length },
       usage: this.usage(),
       floors: FLOORS.map((f) => ({ ...f })), desks,

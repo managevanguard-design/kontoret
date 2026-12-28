@@ -14,6 +14,8 @@ export interface AllowScope {
   roots?: string[];
   /** Which shell reads the command. The same text can mean two things. */
   shell?: "bash" | "powershell";
+  /** Set while a command is read, when it looks in a folder outside the project */
+  seen?: { outside: boolean };
 }
 
 const WIN = process.platform === "win32";
@@ -57,9 +59,10 @@ function resolveToken(tok: string, cwd: string): string | null {
   let t = tok.trim().replace(/^["']|["']$/g, "");
   if (!t) return null;
   t = t.replace(/^~(?=$|[\\/])/, os.homedir())
-    .replace(/%([A-Za-z_][A-Za-z0-9_()]*)%/g, (m, k) => process.env[k] ?? m)
-    .replace(/\$env:([A-Za-z_][A-Za-z0-9_]*)/gi, (m, k) => process.env[k] ?? m)
-    .replace(/^\$HOME(?=$|[\\/])/, os.homedir());
+    .replace(/%([A-Za-z_][A-Za-z0-9_()]*)%/g, (m, k) => process.env[k] ?? (/^(LOCALAPPDATA|USERPROFILE|APPDATA)$/i.test(k) ? envFolder(k) ?? m : m))
+    .replace(/\$env:([A-Za-z_][A-Za-z0-9_]*)/gi, (m, k) => process.env[k] ?? (/^(LOCALAPPDATA|USERPROFILE|APPDATA)$/i.test(k) ? envFolder(k) ?? m : m))
+    .replace(/^\$HOME(?=$|[\\/])/, os.homedir())
+    .replace(/^\$(LOCALAPPDATA|USERPROFILE|APPDATA)(?=$|[\\/])/i, (m, k) => envFolder(k) ?? m);
   if (/^[\\/]{2}/.test(t)) return t; // network share
   const msys = WIN ? /^\/(?:cygdrive\/)?([A-Za-z])(?:\/(.*))?$/.exec(t) : null;
   if (msys) t = msys[1].toUpperCase() + ":\\" + (msys[2] ?? ""); // Git Bash writes /c/Users/...
@@ -78,6 +81,34 @@ export function insideProject(tok: string, scope: AllowScope): boolean {
   const roots = projectRoots(scope);
   return roots.some((r) => under(r, p)) && roots.some((r) => under(realOf(r), real) || under(r, real));
 }
+
+/** The user's own folders, from the environment or, when it is not set, from the home folder on Windows */
+function envFolder(k: string): string | null {
+  const key = k.toUpperCase(), home = os.homedir();
+  if (process.env[key]) return process.env[key]!;
+  if (!WIN && !/^[A-Za-z]:[\\/]/.test(home)) return null;
+  if (key === "LOCALAPPDATA") return path.join(home, "AppData", "Local");
+  if (key === "APPDATA") return path.join(home, "AppData", "Roaming");
+  return home;
+}
+
+/** Paths outside the project that may only be looked at, never changed: the Night Ferry data folder, the folder ~/red, and the installed Python folder */
+const SENSITIVE = /(^|[\\/])(\.ssh|\.claude|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.env(\.[^\\/]*)?|credentials?[^\\/]*|secrets?|id_rsa|id_ed25519|\.git-credentials|\.npmrc|\.netrc|noegle\.txt)([\\/]|$)/i;
+function readOnlyOutside(tok: string, scope: AllowScope): "tree" | "list" | null {
+  const p = resolveToken(tok, scope.cwd);
+  if (p === null) return null;
+  const real = realOf(p);
+  if (SENSITIVE.test(p) || SENSITIVE.test(real)) return null;
+  if (SYSTEM.some((x) => under(path.resolve(x), p) || under(path.resolve(x), real))) return null;
+  const local = envFolder("LOCALAPPDATA"), home = os.homedir();
+  const trees = [...(local ? [path.join(local, "NightFerry"), path.join(local, "Programs", "Python")] : []), path.join(home, "red")];
+  if (trees.some((r) => under(r, p) && under(realOf(r), real))) return "tree";
+  // Only the names directly in the home folder or in AppData\Local may be listed
+  if ([home, local].some((r) => r && (fold(path.resolve(r)) === fold(p) || fold(path.resolve(r)) === fold(real)))) return "list";
+  return null;
+}
+const LOOK_HEADS = new Set(["ls", "dir", "get-childitem", "gci", "test-path", "get-item", "gi", "cat", "type", "get-content", "gc", "head", "tail", "wc", "stat", "file", "tree", "du", "rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls", "find", "resolve-path", "get-filehash", "md5sum", "sha1sum", "sha256sum", "basename", "dirname", "realpath", "readlink"]);
+const LIST_HEADS = new Set(["ls", "dir", "get-childitem", "gci", "test-path", "get-item", "gi"]);
 
 const FILE_TOOLS = new Set(["Read", "Glob", "Grep", "LS", "Edit", "MultiEdit", "Write", "NotebookEdit"]);
 const WEB_TOOLS = new Set(["WebSearch", "WebFetch"]);
@@ -102,7 +133,7 @@ const NEVER_AUTO: RegExp[] = [
   /\b(powershell|pwsh)(\.exe)?\s+.*-(e|en|enc|encodedcommand)\b/i,
   /\$\(|`|<\(|>\(/,
   /\bbase64\s+(-d|--decode)\b|\bFromBase64String\b/i,
-  /\bfind\b.*\s-(delete|exec|execdir|ok)\b/i,
+  /\bfind\b.*\s-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)\b/i,
   /\b(robocopy|xcopy)\b.*\/(mir|purge)\b/i,
   /\b(chmod|chown)\b/i,
   /\.(Delete|MoveTo|CopyTo)\s*\(/i, // PowerShell objects can delete too: ForEach-Object { $_.Delete() }
@@ -165,7 +196,8 @@ function splitCommands(cmd: string, shell: AllowScope["shell"] = "bash"): string
     if (c === "&") {
       if (cmd[i + 1] === "&") { out.push(cur); cur = ""; i++; continue; }
       if (cmd[i - 1] === ">" || cmd[i + 1] === ">" || /\d/.test(cmd[i + 1] ?? "") && cmd[i - 1] === ">") { cur += c; continue; } // 2>&1
-      return null; // background job, or PowerShell call operator
+      if (shell === "powershell" && depth === 0 && !cur.trim()) { cur += c; continue; } // PowerShell's call operator at the start of a statement; checked later
+      return null; // background job, or a call operator somewhere else
     }
     // Only PowerShell has { blocks }; they are kept whole and read by safeBlocks. In Bash a lone { is just a word.
     if (shell === "powershell") {
@@ -302,15 +334,38 @@ function safePowerShellBlock(s: string, scope: AllowScope): boolean {
 }
 
 function zipReadPath(s: string, scope: AllowScope): boolean {
-  const m = /openread\(\s*("[^"]*"|'[^']*')\s*\)\s*$/i.exec(s);
+  // The zip may be named directly, or through (Resolve-Path ...), which only looks the path up
+  const m = /openread\(\s*(?:("[^"]*"|'[^']*')|\(\s*resolve-path\s+(?:-literalpath\s+|-path\s+)?("[^"]*"|'[^']*'|[^\s()"'$;|&]+)\s*\))\s*\)\s*$/i.exec(s.trim());
   if (!m) return false;
-  const t = m[1].replace(/^["']|["']$/g, "");
+  const t = (m[1] ?? m[2]).replace(/^["']|["']$/g, "");
   return !/[$%*]/.test(t) && insideProject(t, scope);
+}
+function zipAssign(s: string, scope: AllowScope): boolean {
+  return /^\$\w+\s*=\s*\[(system\.)?io\.compression\.zipfile\]::openread\(/i.test(s.trim()) && zipReadPath(s.trim(), scope);
 }
 
 /** A quoted argument such as "\bdome\b" or "\d+" is a regular expression, not a path from the root of the drive */
 function regexEscape(v: string): boolean {
   return /^\\[bBdDsSwWtrn]/.test(v) && !/[\\/]/.test(v.replace(/\\[bBdDsSwWtrn]/g, "")) && !/^[A-Za-z]:/.test(v);
+}
+
+const CONTENT_HEADS = new Set(["cat", "type", "get-content", "gc", "head", "tail", "rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls"]);
+/** Names found outside the project must not be handed on to something that opens, moves or copies the files */
+const HANDS_ON = /(\||\{|;)\s*(get-content|gc|cat|type|select-string|sls|copy-item|copy|cpi|cp|move-item|move|mi|mv|rename-item|ren|rni|set-content|sc|add-content|ac|python3?|py|node)\b/i;
+const SHOWS = new Set(["echo", "write-output", "write-host"]);
+
+/** A path outside the project is fine only when the command merely looks, and the path is one of the read-only outside folders */
+function outsideLook(v: string, head: string, args: string[], scope: AllowScope): boolean {
+  const kind = readOnlyOutside(v, scope);
+  if (!kind) return false;
+  if (scope.seen) scope.seen.outside = true;
+  if (kind === "tree") {
+    // The workshop's key lies directly in NightFerry, so contents are read only from a named file or a folder below it
+    const p = resolveToken(v, scope.cwd)!, local = envFolder("LOCALAPPDATA");
+    if (CONTENT_HEADS.has(head) && (/[*?[\]]/.test(v) || (local && fold(p) === fold(path.join(local, "NightFerry"))))) return false;
+    return LOOK_HEADS.has(head) && !(head === "tree" && args.some((a) => /^-o/.test(a)));
+  }
+  return LIST_HEADS.has(head) && !args.some((a) => /^-r(e(c(u(r(s(e?)?)?)?)?)?)?$|^-dep?t?h?$|^\/s$|^--recursive$/i.test(a) || /^-[A-Za-z]*R/.test(a));
 }
 
 /** Checks one simple command: known harmless program, and every path stays inside the project */
@@ -340,7 +395,7 @@ function safeSimple(s: string, scope: AllowScope): boolean {
   const paren = /^\(\s*([^(){}]+?)\s*\)((?:\.[A-Za-z_]\w*)*)$/s.exec(red.rest.trim());
   if (ps && paren && /^(get-filehash|get-item|gi|get-content|gc|test-path|resolve-path|get-childitem|gci)\b/i.test(paren[1].trim())) return safeSimple(paren[1].trim(), scope);
   if (head === "add-type") return args.length === 2 && /^-a(ssemblyname)?$/i.test(args[0]) && /^system(\.(io\.compression(\.filesystem)?|drawing|web))?$/i.test(args[1]);
-  if (/^\$\w+\s*=/.test(s.trim())) return /^\$\w+\s*=\s*\[(system\.)?io\.compression\.zipfile\]::openread\(/i.test(s.trim()) && zipReadPath(s, scope);
+  if (/^\$\w+\s*=/.test(s.trim())) return zipAssign(s, scope);
   if (/^\$\w+\.(dispose\(\))?$/i.test(prog) && !args.length && /\.dispose\(\)$/i.test(prog)) return true;
   if (/^\$\w+\.entries$/i.test(prog) && !args.length) return true;
   if (!SAFE_HEADS.has(head)) return false;
@@ -369,6 +424,13 @@ function safeSimple(s: string, scope: AllowScope): boolean {
     if (/\b(os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|\.unlink\(|rmSync|rmdirSync|unlinkSync|fs\.rm\b|subprocess|child_process|os\.system|execSync|spawnSync|\bspawn\(|requests\.|urllib|http\.client|fetch\(|axios|socket\b|urlopen|os\.popen|os\.exec|os\.environ|__import__|importlib|process\.env|send2trash)/.test(code)) return false;
     for (const m of code.matchAll(/["'`]((?:~|[A-Za-z]:)?[\\/][^"'`]*|\.\.[^"'`]*)["'`]/g)) if (m[1].length > 1 && !insideProject(m[1], scope)) return false; // a path written in the code
   }
+  // What a loop hands over is not known here. It may be shown or looked at, but not decide where something is written or run.
+  const loose = args.filter((a) => /\$_|PSITEM|PSSUB/.test(a));
+  if (loose.length && !SHOWS.has(head) && !/-object$|^format-|^out-string$/.test(head)) {
+    if (loose.some((a) => /PSITEM|PSSUB/.test(a))) return false;
+    const first = args.find((a) => !a.startsWith("-"));
+    if (!LOOK_HEADS.has(head) && !(loose.length === 1 && loose[0] === "$_.FullName" && first === loose[0] && !args.some((a) => /^-(dest|value|newname)/i.test(a) && args[args.indexOf(a) + 1] === loose[0]))) return false;
+  }
   // The first word of a search is what to look for, not a path
   const pattern = ["rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls"].includes(head) && !args.some((a) => /^(--files|--file(=|$)|-[A-Za-z]*f)/.test(a)) ? args.findIndex((a) => !a.startsWith("-")) : -1;
   for (const [n, a] of args.entries()) {
@@ -379,12 +441,137 @@ function safeSimple(s: string, scope: AllowScope): boolean {
     else if (a.startsWith("-") && !/^-[A-Za-z]/.test(a) && WIN) { /* cmd switch like /s */ }
     if (!a.startsWith("-") && GUARDED.test(a) && !["ls", "dir", "cat", "type", "rg", "grep", "find", "head", "tail", "git"].includes(head)) return false;
     if (["rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls", "sed", "awk"].includes(head) && regexEscape(v)) continue; // "\bdome\b" is a search pattern, not a folder on the drive root
-    if (looksLikePath(v) && !insideProject(v, scope)) return false;
-    if (!a.startsWith("-") && /[\\/]/.test(a) && !insideProject(a, scope)) return false;
+    if (looksLikePath(v) && !insideProject(v, scope) && !outsideLook(v, head, args, scope)) return false;
+    if (!a.startsWith("-") && /[\\/]/.test(a) && !insideProject(a, scope) && !outsideLook(a, head, args, scope)) return false;
     // A plain name that is a link out of the project, such as "link" pointing to another folder
     if (!a.startsWith("-")) { try { if (fs.lstatSync(path.resolve(scope.cwd, a)).isSymbolicLink() && !insideProject(a, scope)) return false; } catch { /* not a file */ } }
   }
   return true;
+}
+
+
+type PsVar = { kind: "path"; value: string } | { kind: "python" } | { kind: "value" } | { kind: "zip" };
+
+/** A literal that names a Python program: python/py itself, or python.exe in the user's Python folder or in the project */
+function knownPythonLiteral(t: string, scope: AllowScope): boolean {
+  const v = t.trim().replace(/^["']|["']$/g, "");
+  if (/^(python|python3|py)(\.exe)?$/i.test(v)) return true;
+  if (!/(^|[\\/])(python|python3|py)\.exe$/i.test(v)) return false;
+  if (/[$%*\`]/.test(v)) return false;
+  const local = envFolder("LOCALAPPDATA");
+  const p = resolveToken(v, scope.cwd);
+  if (!p) return false;
+  return insideProject(v, scope) || Boolean(local && under(path.join(local, "Programs", "Python"), p));
+}
+
+function literalPath(rhs: string): string | null {
+  const t = rhs.trim();
+  const q = /^"([^"]*)"$/.exec(t) ?? /^'([^']*)'$/.exec(t);
+  if (q) return q[1];
+  // Without quotes it is a command: $x = calc starts calc
+  return null;
+}
+
+/** PowerShell variables set earlier in the same command. Assignments are checked and removed; later uses of a known path variable are replaced by the path. Null means ask. */
+function knownVariables(part: string, vars: Map<string, PsVar>, scope: AllowScope): string | null {
+  let s = part.trim();
+  const assign = /^\$([A-Za-z_]\w*)\s*=\s*([\s\S]+)$/.exec(s);
+  if (assign) {
+    const name = assign[1].toLowerCase(), rhs = assign[2].trim();
+    if (/^\[(system\.)?io\.compression\.zipfile\]::/i.test(rhs)) {
+      if (!zipAssign(s, scope)) return null;
+      vars.set(name, { kind: "zip" }); return "";
+    }
+    if (/^-?\d+(\.\d+)?$/.test(rhs)) { vars.set(name, { kind: "value" }); return ""; }
+    const lit = literalPath(rhs);
+    if (lit !== null) {
+      if (/[$%\`]/.test(lit)) return null;
+      if (knownPythonLiteral(lit, scope)) { vars.set(name, { kind: "python" }); return ""; }
+      if (GUARDED.test(lit)) return null;
+      if (!insideProject(lit, scope) && readOnlyOutside(lit, scope) !== "tree") return null;
+      vars.set(name, { kind: "path", value: lit });
+      return "";
+    }
+    // $c = Get-Content file is checked as the read it is
+    if (/^(get-content|gc|get-item|gi)\b/i.test(rhs)) {
+      const sub = substituteVars(rhs, vars);
+      if (sub === null || !safeSimple(sub, scope)) return null;
+      vars.set(name, { kind: "value" });
+      return "";
+    }
+    return null;
+  }
+  // & $p ... runs the program in $p, only when $p was set to a known Python in this command
+  if (/^&/.test(s)) {
+    const call = /^&\s*(\$([A-Za-z_]\w*)|"[^"]+"|'[^']+'|[^\s]+)\s*([\s\S]*)$/.exec(s);
+    if (!call) return null;
+    const varName = call[2]?.toLowerCase();
+    const ok = varName ? vars.get(varName)?.kind === "python" : knownPythonLiteral(call[1], scope);
+    if (!ok) return null;
+    s = ("python " + call[3]).trim();
+  }
+
+  // Bare reads of a known value: $c.Count
+  const bare = /^\$([A-Za-z_]\w*)(\.(?:Count|Length))?$/i.exec(s);
+  if (bare && vars.has(bare[1].toLowerCase()) && vars.get(bare[1].toLowerCase())!.kind !== "python") return "";
+
+  return substituteVars(s, vars);
+}
+
+function substituteVars(s: string, vars: Map<string, PsVar>): string | null {
+  let bad = false;
+  const out = s.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))(?![\w:])/g, (m, a: string | undefined, b: string | undefined) => {
+    const name = (a ?? b ?? "").toLowerCase();
+    const v = vars.get(name);
+    if (!v) return m;
+    if (v.kind === "path") return /\s/.test(v.value) ? '"' + v.value + '"' : v.value;
+    if (v.kind === "python") { bad = true; return m; }
+    return m;
+  });
+  return bad ? null : out;
+}
+
+/** foreach ($i in 0..($c.Count-1)) { ... }: the range only counts, and every statement in the body only reads */
+function safeForeach(s: string, scope: AllowScope): boolean {
+  const m = /^foreach\s*\(\s*\$[A-Za-z_]\w*\s+in\s+([^(){}]*(?:\([^(){}]*\)[^(){}]*)*)\)\s*\{([\s\S]*)\}\s*$/i.exec(s.trim());
+  if (!m || /[{}]/.test(m[2].replace(/"[^"]*"|'[^']*'/g, "").replace(/\{[^{}]*\}/g, ""))) return false;
+  const range = m[1].trim();
+  const rangeOk = /^[\d\s.]+$/.test(range) || /^\$[A-Za-z_]\w*(\.(?:Count|Length))?$/.test(range) || /^\d+\.\.\(\s*\$[A-Za-z_]\w*\.(?:Count|Length)\s*-\s*\d+\s*\)$/.test(range) || safeSimple(range, scope);
+  if (!rangeOk) return false;
+  // braces inside the body belong to if (...) { }
+  const body = splitCommands(m[2], "powershell");
+  if (!body) return false;
+  return body.every((b) => safeForeachBody(b, scope));
+}
+
+function safeForeachBody(b: string, scope: AllowScope): boolean {
+  const t = b.trim();
+  if (!t) return true;
+  if (/^(if|elseif|else)\b/i.test(t)) {
+    const m = /^(?:if|elseif)\s*\(\s*\$[A-Za-z_]\w*(?:\.(?:Count|Length))?\s*\)\s*\{([^{}]*)\}\s*$/i.exec(t) ?? /^else\s*\{([^{}]*)\}\s*$/i.exec(t);
+    if (!m) return false;
+    const inner = splitCommands(m[1], "powershell");
+    return Boolean(inner) && inner!.every((x) => safeForeachBody(x, scope));
+  }
+  const set = /^\$[A-Za-z_]\w*\s*=\s*([\s\S]+)$/.exec(t);
+  if (set) return safeCountExpression(set[1].trim());
+  if (/^(?:"[^"]*"|'[^']*')$/.test(t)) return true;
+  const head = ((words(redirects(t).rest) ?? [])[0] ?? "").toLowerCase();
+  const canon = PS_ALIAS[head] ?? head;
+  if (!LOOK_HEADS.has(head) && !LOOK_HEADS.has(canon) && !["echo", "write-output", "write-host", "select-object", "where-object", "foreach-object", "sort-object", "format-table", "format-list", "out-string", "measure-object", "select", "sort", "measure", "%", "?"].includes(head)) return isExpression(t);
+  return isExpression(t) || safeSimple(t, scope);
+}
+
+/** ([regex]::Matches($c[$i],'gradient\(')).Count and similar counting that does not change anything */
+function safeCountExpression(e: string): boolean {
+  const t = e.replace(/"[^"]*"|'[^']*'/g, "''");
+  if (/[;&|{}<>\`]/.test(t) || /\$\(/.test(t)) return false;
+  if (!/^[\s\w$.,()[\]'"+*/%:-]*$/.test(t)) return false;
+  const stripped = t
+    .replace(/\[regex\]::(?:matches|match)\b/gi, "")
+    .replace(/\$[A-Za-z_]\w*(?:\[\$?[A-Za-z_\w]*\])?(?:\.(?:Count|Length))?/gi, "")
+    .replace(/\.(?:Count|Length)\b/gi, "");
+  return /^[\s()[\],.+*/%0-9'-]*$/.test(stripped);
 }
 
 export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" | "powershell" = "bash"): boolean {
@@ -394,10 +581,15 @@ export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" |
   if (plain === null) return false;
   cmd = plain;
   if (shell === "powershell") cmd = expandPwd(cmd);
+  // Known user folders written as variables become their real paths, so they can be checked like any other path
+  cmd = cmd.replace(/\$env:(LOCALAPPDATA|USERPROFILE|APPDATA)\b/gi, (m, k) => envFolder(k) ?? m)
+    .replace(/%(LOCALAPPDATA|USERPROFILE|APPDATA)%/gi, (m, k) => envFolder(k) ?? m);
+  if (shell === "bash") cmd = cmd.replace(/\$(LOCALAPPDATA|USERPROFILE|APPDATA)\b/g, (m, k) => envFolder(k) ?? m);
   if (!cmd.trim() || cmd.length > 8000) return false;
   // $(...) in PowerShell is a subexpression. Reading a property of the current pipeline object, $($_.Filename), is harmless.
   if (shell === "powershell") {
     cmd = cmd.replace(new RegExp(`\\$\\(\\s*\\$_(?:\\.(?:${CALLS})\\(\\)|\\.[A-Za-z_]\\w*(?![\\w(]))+\\s*\\)`, "gi"), "PSITEM");
+    cmd = cmd.replace(/\$\(\s*\$[A-Za-z_]\w*(?:\[\$[A-Za-z_]\w*\])?(?:\.(?:Count|Length))?(?:\s*[+-]\s*\d+)?\s*\)/gi, "PSSUB");
     if (/\$\(/.test(cmd)) return false;
   }
   if (NEVER_AUTO.some((re) => re.test(cmd))) return false;
@@ -408,13 +600,21 @@ export function safeShellCommand(cmd: string, scope: AllowScope, shell: "bash" |
   const parts = splitCommands(cmd, shell);
   if (!parts) return false;
   // "cd" moves where the next part starts from
-  let at: AllowScope = { cwd: path.resolve(scope.cwd), roots: projectRoots(scope), shell };
-  for (const p of parts) {
-    if (!safeSimple(p, at)) return false;
+  let at: AllowScope = { cwd: path.resolve(scope.cwd), roots: projectRoots(scope), shell, seen: { outside: false } };
+  const vars = new Map<string, PsVar>();
+  for (let p of parts) {
+    if (shell === "powershell") {
+      const known = knownVariables(p, vars, at);
+      if (known === null) return false;
+      p = known;
+    } else if (!safeSimple(p, at)) return false;
+    if (!p) continue;
+    if (shell === "powershell" && !safeSimple(p, at) && !safeForeach(p, at)) return false;
     const w = words(p) ?? [];
     if (/^(cd|chdir|set-location|sl|pushd)$/i.test(w[0] ?? "")) { const to = w.slice(1).find((x) => !x.startsWith("-") && !/^\/d$/i.test(x)); if (!to) return parts.length === 1; at = { ...at, cwd: resolveToken(to, at.cwd) ?? at.cwd }; }
     else if (/^popd$/i.test(w[0] ?? "")) return false;
   }
+  if (at.seen!.outside && HANDS_ON.test(cmd.replace(/"[^"]*"|'[^']*'/g, "''").replace(/;/g, shell === "powershell" ? "\n" : ";"))) return false;
   return true;
 }
 

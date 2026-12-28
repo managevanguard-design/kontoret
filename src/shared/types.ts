@@ -142,7 +142,7 @@ export interface KontoretState {
     installed: boolean; loggedIn: boolean | null; cooldown: boolean; cooldownSince: string | null;
     resetsAt: string | null; runningTaskIds: string[]; queued: number;
   };
-  grok: { transport: "webhook" | "drive"; webhookConfigured: boolean; connected: boolean; activeTasks: number };
+  grok: { transport: "webhook" | "drive"; webhookConfigured: boolean; /** What the webhook lacks. The secret itself is never here. */ missing: "url" | "secret" | null; connected: boolean; activeTasks: number };
   localPc: { openTasks: number };
   usage: UsageState;
   floors: { floor: number; id: string; label: string }[];
