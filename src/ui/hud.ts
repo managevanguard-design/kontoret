@@ -1,7 +1,7 @@
 import type { JukeboxPlayer } from "../audio/jukebox";
 import { FLOORS, deskById, type Runner } from "../shared/registry";
 import { heavyForGrok, jobFor, route } from "../shared/router";
-import { STEPS, type Ask, type Capacity, type DeskDetail, type DeskView, type Finding, type KontoretState, type Lamp, type Progress, type Task } from "../shared/types";
+import { STEPS, type Ask, type Capacity, type DeskDetail, type DeskView, type Finding, type KontoretState, type Lamp, type LiveProgress, type Progress, type Task } from "../shared/types";
 import type { KontoretNative } from "../vite-env";
 import { assetUrl } from "../engine/assets";
 import { currentStep, replyPrompt } from "../shared/pipelineOrchestrator";
@@ -42,6 +42,17 @@ function progressBar(p: Progress): HTMLElement {
   bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-valuenow", String(p.pct)); bar.setAttribute("aria-label", "Spillets fremdrift");
   return el("div", "progress", el("div", "between", el("span", "", `Trin ${p.step} af 9 · ${p.name}`), el("b", "", `${p.pct} %`)), bar, (p.waits || p.note) && el("p", "sub", p.waits ? "Venter på dit ja" : p.note));
 }
+function elapsedLabel(startedAt: string, now = Date.now()): string {
+  const s = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 1000));
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+function liveBar(live: LiveProgress): HTMLElement {
+  const pct = Math.max(0, Math.min(100, live.pct ?? 8)), fill = el("i", live.indeterminate ? "pulse" : "");
+  fill.style.width = pct + "%";
+  const track = el("div", "livebar", fill); track.setAttribute("role", "progressbar"); track.setAttribute("aria-valuenow", String(live.pct ?? 0)); track.setAttribute("aria-label", live.label);
+  const quietMs = Date.now() - Date.parse(live.lastActivityAt), quiet = quietMs > 120_000 ? el("span", "quiet", `Stille i ${Math.max(1, Math.floor(quietMs / 60_000))}m`) : null;
+  return el("div", "live", el("div", "between", el("span", "", live.label), el("b", "", elapsedLabel(live.startedAt))), track, quiet);
+}
 
 export interface HudHandlers { onDesk: (deskId: string) => void; onFloor: (floor: 0 | 1) => void; onAudit: () => Promise<Finding[]>; onClose: () => void }
 
@@ -50,7 +61,7 @@ export class Hud {
   private kind: "desk" | "overview" | "juke" | "lift" | "board" | null = null;
   private shotAt = 0; private statusOpen = false; private coreNote = "";
   private deskId = ""; private pill: Pill = "claude"; private chosen = false; private urgent = false; private asking: string | null = null; private tab: "desks" | "queue" = "desks"; private draft = new Map<string, string>(); private opened = new Set<string>();
-  private state: KontoretState | null = null; private findings: Finding[] | null = null; private drawn = 0; private down = false; private floor = 0;
+  private state: KontoretState | null = null; private findings: Finding[] | null = null; private drawn = 0; private down = false; private floor = 0; private liveTick = 0;
 
   constructor(readonly root: HTMLElement, private h: HudHandlers, private jukebox: JukeboxPlayer) {
     const api = window.kontoret;
@@ -77,7 +88,7 @@ export class Hud {
     if (this.kind === "desk") void this.drawDesk(); else if (this.kind === "overview") this.drawOverview(); else if (this.kind === "board") this.drawBoard();
   }
 
-  close(): void { if (!this.kind) return; this.kind = null; this.panel.classList.add("hidden"); this.panel.replaceChildren(); this.h.onClose(); }
+  close(): void { if (!this.kind) return; this.kind = null; this.panel.classList.add("hidden"); this.panel.replaceChildren(); if (this.liveTick) { clearInterval(this.liveTick); this.liveTick = 0; } this.h.onClose(); }
   private show(kind: typeof this.kind): void { this.kind = kind; this.panel.classList.remove("hidden"); this.setHint(""); }
   private head(title: string, ...more: (Node | string | null)[]): HTMLElement { return el("header", "", el("h2", "", title), ...more.filter((m): m is Node | string => Boolean(m)), btn("Luk", () => this.close(), "quiet")); }
   /** Redraws without taking the cursor out of the text field */
@@ -91,7 +102,11 @@ export class Hud {
   showDesk(deskId: string): void {
     const d = deskById(deskId); if (!d) return;
     if (d.kind !== "project") return this.showOverview();
-    this.deskId = deskId; this.statusOpen = false; this.coreNote = ""; this.chosen = this.urgent = false; this.asking = null; this.pill = route(this.draft.get(deskId) ?? "", d.defaultRunner ?? "claude", this.state?.usage?.grokCapacity ?? "green").runner; this.opened.clear(); this.show("desk"); void this.drawDesk(true);
+    this.deskId = deskId; this.statusOpen = false; this.coreNote = ""; this.chosen = this.urgent = false; this.asking = null; this.pill = route(this.draft.get(deskId) ?? "", d.defaultRunner ?? "claude", this.state?.usage?.grokCapacity ?? "green").runner; this.opened.clear(); this.show("desk"); this.armLive(); void this.drawDesk(true);
+  }
+  private armLive(): void {
+    if (this.liveTick) return;
+    this.liveTick = window.setInterval(() => { if (this.kind === "desk" && !this.down && this.state?.desks[this.deskId]?.live) void this.drawDesk(); }, 1000);
   }
 
   private async drawDesk(focus = false): Promise<void> {
@@ -135,6 +150,7 @@ export class Hud {
     const setup = [this.pill === "claude" || this.pill === "both" ? this.setup() : null, this.pill === "grok" || this.pill === "both" ? this.grokSetup() : null].filter((x): x is HTMLElement => x !== null);
     this.fill(this.head(d.title, el("span", `badge ${d.lamp}`, dot(d.lamp), d.badge)),
       ...(p ? [progressBar(p)] : d.active ? [el("p", "sub", "Spilmappen er ikke på pc'en endnu.")] : []),
+      ...(d.live ? [liveBar(d.live)] : []),
       ...live.map((t) => this.task(t, more, api)), ...(last ? [this.task(last, more, api)] : []),
       pills, ...setup, quick, input, why, error, ...(red ? [red] : []), ...(hurry ? [hurry] : []),
       row(sendB, more.grokFiles.length > 0 && btn("Til Claude", () => api.handoff(id))));
@@ -148,7 +164,7 @@ export class Hud {
 
   private grokSetup(): HTMLElement | null {
     const api = window.kontoret; if (!api || !this.state || this.state.grok.connected) return null;
-    return el("div", "note", this.state.grok.missing === "secret" ? "Grok mangler sin nøgle. Adressen er udfyldt, men miljøvariablen ROUTINE_WEBHOOK_SECRET er ikke sat på pc'en. Sæt den, og genstart Kontoret. Til da bliver opgaver lagt i en mappe." : "Grok er ikke koblet til. Opgaver bliver lagt i en mappe, til du har udfyldt grokWebhookUrl i kontoret.config.json.", row(btn("Åbn indstillinger", () => api.openConfig(), "main"), btn("Tjek igen", () => api.reloadConfig())));
+    return el("div", "note", this.state.grok.missing === "secret" ? "Grok mangler sin nøgle. Adressen er udfyldt, men miljøvariablen ROUTINE_WEBHOOK_SECRET er ikke sat på pc'en. Sæt den, og tryk Tjek igen. Til da bliver opgaver lagt i en mappe." : "Grok er ikke koblet til. Opgaver bliver lagt i en mappe, til du har udfyldt grokWebhookUrl i kontoret.config.json.", row(btn("Åbn indstillinger", () => api.openConfig(), "main"), btn("Tjek igen", () => api.reloadConfig())));
   }
 
   private task(t: Task, more: DeskDetail, api: KontoretNative): HTMLElement {
@@ -202,6 +218,7 @@ export class Hud {
     } else {
       const n = nextStep(d);
       card.append(el("b", "", n.finished ? "Klar til upload" : "I produktion"), el("p", "sub", n.phase));
+      if (d.live) card.append(liveBar(d.live));
       if (this.coreNote && this.coreNote !== "busy") card.append(el("p", "sub coreok", this.coreNote));
       if (!this.statusOpen) card.append(btn("Aktuel status", () => { this.statusOpen = true; this.coreNote = ""; void this.drawDesk(); }, "main core"));
       else card.append(this.nextStepBox(d, more, api, id, error));

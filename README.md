@@ -26,10 +26,10 @@ npm test               # prøver kontrollaget uden net og uden Claude-forbrug
 
 Hvert bord er en mappe, som Claude, Grok og Lokal PC deler. Man vælger pr. opgave.
 
-- **Claude**: den lokale Claude Code på ejerens eget login. Én ad gangen. Den må læse og rette i spillets mappe. Alt andet spørger den om i panelet.
+- **Claude**: den lokale Claude Code på ejerens eget login. Op til to spil ad gangen, ét pr. mappe (`claudeMaxConcurrent`). Den må læse og rette i spillets mappe. Alt andet spørger den om i panelet.
 - **Grok**: webhook, ellers en fil i `grok-bridge/outbox/`. Leverancer kopieres til `<spil>/_incoming/grok/<taskId>/`.
 - **Mangler Grok webhook?** Vælg Grok på bordet, og tryk "Åbn indstillinger". Udfyld `grokWebhookUrl`, gem, og tryk "Tjek igen".
-- **Mangler Grok nøgle?** Webhooken kræver også miljøvariablen `ROUTINE_WEBHOOK_SECRET`. Genstart Kontoret, når den er sat.
+- **Mangler Grok nøgle?** Webhooken kræver også miljøvariablen `ROUTINE_WEBHOOK_SECRET`. På Windows læses den også fra brugerens miljø, så "Tjek igen" rækker, når Explorer ikke er genstartet.
 - **Starter værkstedet ikke?** Se `logs/vaerksted-launch.log` i `%APPDATA%\Kontoret`.
 - **Lokal PC**: åbner mappen, og opgaven venter, til man trykker Færdig.
 - **Forbrugsgrænse**: køen bliver liggende og fortsætter selv. Egnede opgaver kan sendes til Grok.
@@ -113,3 +113,9 @@ Et script, Claude selv har skrevet i projektet, kan køre uden at spørge.
 - En kommando, Kontoret ikke godkender, går først tilbage til Claude, som finder en anden vej. Du spørges kun, hvis Claude sender præcis den samme igen.
 - Værkstedet og Grok skriver ikke altid selv `TRIN_n.md`. Så noterer Kontoret det, de meldte.
 - Efter "Send svar" venter trinnet altid på dig.
+
+## v0.4.13: nøgle, live-fremdrift og to Claude-spil
+
+- På Windows læses `ROUTINE_WEBHOOK_SECRET` også fra brugerens miljø, når Explorer ikke er genstartet. "Tjek igen" henter den.
+- Mens et trin kører, viser bordet og Studio status en lille fremdriftslinje med hvad der sker, og hvor længe det har kørt.
+- Claude kan arbejde på to forskellige spil ad gangen (`claudeMaxConcurrent`, standard 2). Samme mappe kører stadig kun én opgave.

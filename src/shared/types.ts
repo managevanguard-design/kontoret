@@ -64,6 +64,20 @@ export interface RunnerView {
   summary: string;
 }
 
+/** How far the current step has come, while a helper is still working */
+export interface LiveProgress {
+  kind: "claude" | "workshop" | "grok";
+  pct: number | null;
+  indeterminate?: boolean;
+  label: string;
+  startedAt: string;
+  lastActivityAt: string;
+  turn?: number;
+  maxTurns?: number;
+  substep?: number;
+  substeps?: number;
+}
+
 /** The nine steps of MASTER_PIPELINE.md */
 export const STEPS = ["Idé", "Prototype", "Grafisk retning", "Spilbar kerne", "Grafik og bevægelse", "Lyd", "Endelig matematik", "Fuld kontrol", "Indsendelse"] as const;
 export interface Progress {
@@ -120,6 +134,8 @@ export interface DeskView {
   runners: Record<Runner, RunnerView>;
   activeTaskIds: string[];
   updatedAt: string;
+  /** Present while a step is running on this desk */
+  live?: LiveProgress | null;
 }
 
 export interface Finding { floor: number; deskId: string; code: string; text: string }
@@ -142,7 +158,7 @@ export interface KontoretState {
   writer: "electron";
   claude: {
     installed: boolean; loggedIn: boolean | null; cooldown: boolean; cooldownSince: string | null;
-    resetsAt: string | null; runningTaskIds: string[]; queued: number;
+    resetsAt: string | null; runningTaskIds: string[]; queued: number; maxConcurrent: number;
   };
   grok: { transport: "webhook" | "drive"; webhookConfigured: boolean; /** What the webhook lacks. The secret itself is never here. */ missing: "url" | "secret" | null; connected: boolean; activeTasks: number };
   localPc: { openTasks: number };

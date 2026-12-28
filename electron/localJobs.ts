@@ -7,7 +7,7 @@ import type { LocalJob } from "../src/shared/types";
 import { readJson } from "./files";
 
 /** Work this computer does without any AI: the game's own npm scripts, and the Night Ferry workshop when the game is on its board. */
-export interface JobHandlers { onText: (t: string) => void; onDone: (ok: boolean, text: string) => void }
+export interface JobHandlers { onText: (t: string) => void; onDone: (ok: boolean, text: string) => void; onLive?: (job: { nu?: number; trin?: { navn?: string; status?: string; tekst?: string }[] }) => void }
 export interface RunningJob { stop: () => void }
 interface Workshop { dir: string; game: string }
 
@@ -218,6 +218,7 @@ function runWorkshop(w: Workshop, h: JobHandlers): RunningJob {
         if (j?.koerer && j.spil === w.game) {
           if (stopped) { await ask("POST", "/stop", { spil: w.game }); return h.onDone(false, "Stoppet"); }
           const now = j.trin?.find((t: { status: string }) => t.status === "nu") ?? j.trin?.[j.nu ?? 0]; if (now) h.onText(`${now.navn}${now.tekst ? `: ${now.tekst}` : ""}`);
+          h.onLive?.(j);
           continue;
         }
         const bad = (g?.daarlige ?? []) as { n: string; d: string }[];

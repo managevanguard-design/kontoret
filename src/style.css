@@ -58,6 +58,10 @@ input[type=range] { width: 100%; accent-color: var(--warm); }
 .engines .on { background: #3b3631; border-color: var(--warm); } .engines .both { grid-column: 1 / -1; min-height: 34px; padding: 4px; text-align: center; font-size: 14px; color: var(--soft); } .engines .both.on { color: var(--text); }
 .quick { display: flex; flex-wrap: wrap; gap: 6px; } .quick button { min-height: 36px; padding: 0 12px; font-size: 15px; }
 .progress { display: grid; gap: 7px; font-size: 15px; } .between { display: flex; justify-content: space-between; gap: 10px; } .steps { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; } .steps i { height: 8px; border-radius: 2px; background: #2c2925; } .steps .done { background: var(--warm); } .steps .now { background: #7d5b36; }
+.live { display: grid; gap: 6px; font-size: 14px; } .live .between { color: var(--soft); } .live b { color: var(--text); font-weight: 600; }
+.livebar { height: 8px; border-radius: 5px; background: #2a2621; overflow: hidden; } .livebar i { display: block; height: 100%; background: var(--warm); border-radius: 5px; }
+.livebar i.pulse { animation: livepulse 1.4s ease-in-out infinite; } @keyframes livepulse { 50% { opacity: .45; } }
+.live .quiet { color: var(--amber); font-size: 13px; }
 .boardshot { width: 100%; border-radius: 6px; background: #16181b; display: block; }
 .pipeline { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .pipeline li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 5px; background: #16181b; color: var(--soft); }
@@ -93,6 +97,9 @@ button.core { width: 100%; min-height: 52px; font-size: 18px; }
 .studio-bar { height: 10px; border-radius: 6px; background: #2a2621; overflow: hidden; }
 .studio-bar i { display: block; height: 100%; background: #ffb86b; }
 .studio-bar i.mid { background: #f2c94c; } .studio-bar i.bad { background: #ef6a50; }
+.studio-bar i.pulse { animation: livepulse 1.4s ease-in-out infinite; }
+.studio-live small.studio-quiet, .studio-quiet { color: var(--amber); font-size: 14px; }
+.studio-game .studio-bar { margin-top: 6px; }
 .studio-games { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
 .studio-game { display: grid; gap: 4px; padding: 12px 12px 12px 14px; border-radius: 10px; background: #100e0c; border-left: 4px solid #8a8074; }
 .studio-game b { font-size: 18px; } .studio-game span { font-size: 16px; font-weight: 650; } .studio-game small { color: #8f8578; font-size: 14px; }

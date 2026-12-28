@@ -8,12 +8,13 @@ import type { Capacity } from "../src/shared/types";
 import { claudeEnv, findClaude } from "./claudeRunner";
 import { Control, type ControlConfig } from "./control";
 import { inside, readJson } from "./files";
+import { readEnvSecret } from "./envSecret";
 import { systemStats } from "./systemStats";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AUDIO = /\.(mp3|wav|ogg|m4a|flac)$/i;
 
-interface AppConfig extends ControlConfig { jukeboxFolder: string }
+interface AppConfig extends ControlConfig { jukeboxFolder: string; claudeMaxConcurrent?: number }
 
 function workspaceRoot(): string {
   if (process.env.KONTORET_WORKSPACE) return process.env.KONTORET_WORKSPACE;
@@ -25,9 +26,10 @@ function readConfig(root: string): AppConfig {
   const raw = (file && readJson<Partial<AppConfig> & { grokWebhookSecretEnv?: string }>(file)) || {};
   return {
     grokWebhookUrl: raw.grokWebhookUrl ?? "",
-    grokWebhookSecret: process.env[raw.grokWebhookSecretEnv || "ROUTINE_WEBHOOK_SECRET"] ?? "",
+    grokWebhookSecret: readEnvSecret(raw.grokWebhookSecretEnv || "ROUTINE_WEBHOOK_SECRET"),
     claudeBin: raw.claudeBin ?? "",
     claudeMaxTurns: raw.claudeMaxTurns || 40,
+    claudeMaxConcurrent: Math.max(1, Math.min(4, Math.floor(raw.claudeMaxConcurrent ?? 2))),
     driveSyncRoot: raw.driveSyncRoot ?? "",
     autoHandoffToClaude: raw.autoHandoffToClaude ?? false,
     autoAccept: raw.autoAccept ?? true,
