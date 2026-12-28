@@ -7,6 +7,9 @@ import { writeAtomic, writeJson } from "./files";
 import { killTree } from "./localJobs";
 import { autoAllow } from "./autoAllow";
 import { claudeAction } from "./liveProgress";
+import { parseRateLimitEvent, parseResultUsage, resetsAtIso, type ClaudeStreamUsage } from "./claudeUsage";
+
+export type { ClaudeStreamUsage } from "./claudeUsage";
 
 export { autoAllow, safeShellCommand, insideProject, projectRoots } from "./autoAllow";
 
@@ -48,6 +51,7 @@ export interface RunHandlers {
   onAskGone: () => void;
   onDone: (r: RunResult) => void;
   onProgress?: (p: RunProgress) => void;
+  onUsage?: (u: ClaudeStreamUsage) => void;
 }
 
 export const RULES = `Du er medarbejder på Peters kontor og arbejder i projektets egen mappe, som du deler med Grok og Peters pc.
@@ -244,8 +248,10 @@ export class ClaudeRun {
       const tool = content.find((c: any) => c.type === "tool_use" && c.name);
       this.note(tool ? claudeAction(String(tool.name)) : "Arbejder");
     } else if (e.type === "rate_limit_event") {
+      const snap = parseRateLimitEvent(e);
+      if (snap) this.h.onUsage?.(snap);
       const r = e.rate_limit_info ?? {};
-      if (r.status === "rejected") { this.limited = true; if (Number(r.resetsAt)) this.resetsAt = new Date(Number(r.resetsAt) * 1000).toISOString(); }
+      if (r.status === "rejected") { this.limited = true; this.resetsAt = resetsAtIso(r.resetsAt) ?? (Number(r.resetsAt) ? new Date(Number(r.resetsAt) * 1000).toISOString() : this.resetsAt); }
     } else if (e.type === "control_request" && e.request?.subtype === "can_use_tool") {
       const q = e.request, rules: string[] = [];
       for (const s of q.permission_suggestions ?? []) if (s.type === "addRules" && s.behavior === "allow") for (const r of s.rules ?? []) rules.push(r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName);
@@ -269,6 +275,7 @@ export class ClaudeRun {
       this.pending = this.pending.filter((p) => p.id !== e.request_id);
       if (first) { this.h.onAskGone(); if (this.pending[0]) this.h.onAsk(this.toAsk(this.pending[0])); }
     } else if (e.type === "result") {
+      const usage = parseResultUsage(e); if (usage) this.h.onUsage?.(usage);
       const t = String(e.result ?? "") || (e.is_error ? (e.errors ?? []).join("\n") : "") || this.text;
       this.finish(!e.is_error && e.subtype === "success", t, e.subtype === "error_max_turns");
       this.proc.stdin?.end();

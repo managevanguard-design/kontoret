@@ -9,9 +9,9 @@ import { build } from "esbuild";
 import { fakeBin } from "./fake-bin.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kontoret-")), out = path.join(dir, "t.mjs");
-await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export { storeAlias } from "./electron/localJobs";export * from "./electron/guardianAudit";export * from "./src/shared/router";export * from "./src/shared/registry";export * from "./electron/progress";export * from "./src/shared/gamestart";export * from "./src/shared/pipelineOrchestrator";export * from "./electron/envSecret";export * from "./electron/liveProgress";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
+await build({ stdin: { contents: 'export * from "./electron/control";export * from "./electron/claudeRunner";export { storeAlias } from "./electron/localJobs";export * from "./electron/guardianAudit";export * from "./src/shared/router";export * from "./src/shared/registry";export * from "./electron/progress";export * from "./src/shared/gamestart";export * from "./src/shared/pipelineOrchestrator";export * from "./electron/envSecret";export * from "./electron/liveProgress";export * from "./electron/claudeUsage";export { localFallbackFor } from "./src/shared/gamestart";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: out });
 process.env.NF_PANEL = "18770"; process.env.LOCALAPPDATA = dir;
-const { Control, parseReset, splitReply, audit, brief, route, heavyForGrok, DESKS, progressFor, scanStormwatch, nextStep, stormwatchFixPrompt, orchestratePrompt, CLAUDE_ONE_PASS, stepPrompt, engineFor, isGame, parseWinRegQueryValue, readEnvSecret, claudeLive, claudeAction, workshopLive, grokLive } = await import(pathToFileURL(out));
+const { Control, parseReset, splitReply, audit, brief, route, heavyForGrok, DESKS, progressFor, scanStormwatch, nextStep, stormwatchFixPrompt, orchestratePrompt, CLAUDE_ONE_PASS, stepPrompt, engineFor, isGame, parseWinRegQueryValue, readEnvSecret, claudeLive, claudeAction, workshopLive, grokLive, parseRateLimitEvent, expireQuota, readLocalClaudeUsage, clearClaudeUsageCache, utilizationPct, resetsAtIso, localFallbackFor } = await import(pathToFileURL(out));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const now = new Date("2026-12-27T20:00:00");
@@ -749,6 +749,114 @@ process.stdin.on("data", () => {
   assert.equal(st(c1, "nf_malecon"), "done"); assert.equal(st(a2, "nf_hyperdome"), "done");
   k.stop();
   console.log("v0.4.13: to Claude-kørsler på hver sit bord, tredje i kø, samme bord venter: bestået");
+}
+
+// Claude usage: rate_limit_event, local JSONL, stale reset, and quota throttle
+{
+  assert.equal(utilizationPct(0.88), 88); assert.equal(utilizationPct(88), 88); assert.equal(utilizationPct(1), 100);
+  const five = parseRateLimitEvent({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", resetsAt: 1_800_000_000, rateLimitType: "five_hour", utilization: 0.88 } });
+  assert.deepEqual([five.status, five.fiveHourPct, five.sevenDayPct ?? null, five.fiveHourResetsAt], ["allowed_warning", 88, null, new Date(1_800_000_000 * 1000).toISOString()]);
+  const week = parseRateLimitEvent({ type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: "2026-12-29T22:00:00.000Z", rateLimitType: "seven_day", utilization: 62 } });
+  assert.deepEqual([week.sevenDayPct, week.fiveHourPct ?? null, week.sevenDayResetsAt], [62, null, "2026-12-29T22:00:00.000Z"]);
+  assert.equal(resetsAtIso(1_800_000_000_000), new Date(1_800_000_000_000).toISOString());
+  const stale = { fiveHourPct: 91, fiveHourResetsAt: new Date(Date.now() - 1000).toISOString(), sevenDayPct: 40, sevenDayResetsAt: new Date(Date.now() + 86_400_000).toISOString(), limitStatus: "allowed_warning" };
+  assert.equal(expireQuota(stale), true); assert.equal(stale.fiveHourPct, null); assert.equal(stale.sevenDayPct, 40);
+
+  const cdir = path.join(dir, "claude-home"), proj = path.join(cdir, "projects", "demo");
+  fs.mkdirSync(proj, { recursive: true });
+  fs.writeFileSync(path.join(cdir, ".credentials.json"), JSON.stringify({ token: "maa-ikke-laeses", usage: { input_tokens: 9_999_999 } }));
+  const recent = path.join(proj, "recent.jsonl"), old = path.join(proj, "old.jsonl");
+  const hourAgo = new Date(Date.now() - 3_600_000).toISOString(), sixAgo = new Date(Date.now() - 6 * 3_600_000).toISOString();
+  fs.writeFileSync(recent, [
+    "{ikke json",
+    JSON.stringify({ type: "assistant", timestamp: hourAgo, message: { model: "claude-opus-5-5", usage: { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 50, cache_creation_input_tokens: 10 } } }),
+    JSON.stringify({ type: "assistant", timestamp: sixAgo, message: { model: "claude-sonnet", usage: { input_tokens: 400, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }),
+    JSON.stringify({ type: "cost-state", sessionId: "s1", totalCostUSD: 1.25, timestamp: hourAgo, modelUsage: { "claude-opus-5-5": { costUSD: 1.25 } } }),
+    JSON.stringify({ type: "cost-state", sessionId: "s1", totalCostUSD: 2.5, timestamp: hourAgo }),
+  ].join("\n"));
+  fs.writeFileSync(old, JSON.stringify({ type: "assistant", timestamp: sixAgo, message: { model: "old-model", usage: { input_tokens: 8000, output_tokens: 0 } } }) + "\n" + JSON.stringify({ type: "cost-state", sessionId: "old", totalCostUSD: 9.99, timestamp: sixAgo }));
+  const oldAt = (Date.now() - 25 * 3_600_000) / 1000; fs.utimesSync(old, oldAt, oldAt);
+  clearClaudeUsageCache();
+  const local = readLocalClaudeUsage(cdir);
+  assert.equal(local.tokens5h, 1260, JSON.stringify(local));
+  assert.ok(local.tokensToday >= 1260, JSON.stringify(local));
+  assert.equal(local.costTodayUsd, 2.5);
+  assert.equal(local.activeModel, "claude-opus-5-5");
+  console.log("v0.4.13: Claude rate_limit_event og lokal JSONL-forbrug: bestået");
+}
+
+{
+  const hold = path.join(dir, "quota-hold"), script = path.join(dir, "quota-claude.cjs");
+  fs.writeFileSync(hold, "");
+  fs.writeFileSync(script, `const fs = require("fs");
+if (process.argv[2] === "auth") process.exit(0);
+process.stdin.on("data", () => {
+  const t = setInterval(() => {
+    if (!fs.existsSync(${JSON.stringify(hold)})) {
+      clearInterval(t);
+      console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: "s", total_cost_usd: 0.1, result: "Færdig.\\n@@{\\"summary\\":\\"Ok\\",\\"needs\\":\\"\\",\\"approval\\":null}" }));
+      setTimeout(() => process.exit(0), 40);
+    }
+  }, 40);
+});
+`);
+  const bin = fakeBin(dir, "claude-quota", script);
+  const runCase = async (name, mem) => {
+    const root = path.join(dir, name); fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, "kontoret-memory.json"), JSON.stringify(mem));
+    const k = new Control(root, { ...cfg, claudeBin: bin, gamesRoot: "", claudeDir: path.join(dir, "empty-claude") }, { emit() {}, notify() {}, async openPath() {} });
+    await k.start(); await wait(400);
+    const a = k.create("nf_hyperdome", "A", ["claude"]).taskIds[0], b = k.create("nf_redline", "B", ["claude"]).taskIds[0];
+    await wait(800);
+    const st = (id, desk) => k.detail(desk).tasks.find((t) => t.id === id).status;
+    return { k, a, b, st, running: k.state().claude.runningTaskIds.length, cap: k.state().claude.maxConcurrent, five: k.state().usage.claude.fiveHourPct, warn: k.state().usage.claude.limitStatus };
+  };
+  const tight = await runCase("quota-88", { fiveHourPct: 88, fiveHourResetsAt: new Date(Date.now() + 3_600_000).toISOString(), limitStatus: "allowed" });
+  assert.equal(tight.cap, 1); assert.equal(tight.running, 1); assert.equal(tight.st(tight.a, "nf_hyperdome"), "running"); assert.equal(tight.st(tight.b, "nf_redline"), "queued");
+  tight.k.stop();
+  const warn = await runCase("quota-warn", { fiveHourPct: 40, fiveHourResetsAt: new Date(Date.now() + 3_600_000).toISOString(), limitStatus: "allowed_warning" });
+  assert.equal(warn.cap, 1); assert.equal(warn.running, 1); assert.equal(warn.st(warn.b, "nf_redline"), "queued");
+  warn.k.stop();
+  const stale = await runCase("quota-stale", { fiveHourPct: 91, fiveHourResetsAt: new Date(Date.now() - 1000).toISOString(), limitStatus: "allowed" });
+  assert.equal(stale.five ?? null, null); assert.equal(stale.cap, 2); assert.equal(stale.running, 2);
+  stale.k.stop();
+  fs.rmSync(hold); await wait(400);
+  console.log("v0.4.13: kvote over 85 % eller allowed_warning sænker Claude til 1 kørsel: bestået");
+}
+
+// Local work continues while Claude is in cooldown
+{
+  const coolRoot = path.join(dir, "cool-local"), prod = path.join(dir, "cool-prod"), game = path.join(prod, "02_stormwatch");
+  fs.mkdirSync(path.join(prod, "VAERKSTED"), { recursive: true }); fs.mkdirSync(game, { recursive: true });
+  fs.writeFileSync(path.join(prod, "VAERKSTED", "studie.json"), JSON.stringify({ spil: [{ id: "pf_001", mappe: "../02_stormwatch" }] }));
+  fs.mkdirSync(path.join(dir, "NightFerry"), { recursive: true }); fs.writeFileSync(path.join(dir, "NightFerry", "noegle.txt"), "abc");
+  fs.mkdirSync(coolRoot, { recursive: true });
+  fs.writeFileSync(path.join(coolRoot, "kontoret-memory.json"), JSON.stringify({ cooldownSince: new Date().toISOString(), retryAt: Date.now() + 3_600_000, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }));
+  let polls = 0, started = null;
+  const shop = http.createServer((q, r) => {
+    let d = ""; q.on("data", (x) => (d += x)).on("end", () => {
+      if (q.method === "POST") { started = JSON.parse(d || "{}"); return r.end('{"ok":true}'); }
+      const run = started && ++polls < 2; r.end(JSON.stringify({ spil: [{ id: "pf_001", daarlige: [] }], job: started ? { koerer: run, spil: "pf_001", nu: 0, trin: [{ navn: "Matematik", status: "nu" }] } : null }));
+    });
+  }).listen(18770, "127.0.0.1");
+  const k = new Control(coolRoot, { ...cfg, gamesRoot: prod, claudeBin: "", claudeDir: path.join(dir, "empty-claude") }, { emit() {}, notify() {}, async openPath() {} });
+  await k.start();
+  assert.equal(k.state().claude.cooldown, true);
+  const id = k.create("nf_stormwatch", "[[KONTORET-PIPELINE v0.4.2 trin 7]]\nTrin 7", ["local_pc"], { pipeline: true, job: "vaerksted" }).taskIds[0];
+  await wait(200);
+  const t0 = k.detail("nf_stormwatch").tasks.find((t) => t.id === id);
+  assert.equal(t0.runner, "local_pc"); assert.notEqual(t0.status, "cooldown_hold"); assert.ok(["running", "queued", "done"].includes(t0.status), t0.status);
+  await wait(6500);
+  const t1 = k.detail("nf_stormwatch").tasks.find((t) => t.id === id);
+  assert.equal(t1.status, "done", JSON.stringify(t1)); assert.equal(t1.holdReason, null);
+  const desk = { id: "nf_stormwatch", floor: 1, kind: "project", project: "Stormwatch", title: "Stormwatch", defaultRunner: "claude", progress: { step: 7, name: "Endelig matematik", done: [1, 2, 3, 4, 5, 6], pct: 67, waits: false, note: "", paused: false }, activeTaskIds: [], state: "idle" };
+  const coolState = { claude: { cooldown: true, loggedIn: true, installed: true }, grok: { connected: true }, usage: { grokCapacity: "green", claude: {} } };
+  assert.equal(localFallbackFor(desk, { jobs: [{ id: "vaerksted", label: "Kør det hele" }], workshop: true }, coolState).note, "Kører lokalt (uden AI)");
+  const blocked = { ...desk, progress: { step: 4, name: "Spilbar kerne", done: [1, 2, 3], pct: 33, waits: false, note: "", paused: false } };
+  assert.equal(localFallbackFor(blocked, { jobs: [{ id: "npm:test", label: "Test" }], workshop: false }, coolState).job.id, "npm:test");
+  assert.equal(localFallbackFor(blocked, { jobs: [{ id: "npm:test", label: "Test" }], workshop: false }, { ...coolState, claude: { ...coolState.claude, cooldown: false } }).job, null);
+  k.stop(); shop.close();
+  console.log("v0.4.13: lokale job og trin 7 kører under Claude-pause: bestået");
 }
 console.log("Kontrollaget: alle prøver bestået");
 process.exit(0);

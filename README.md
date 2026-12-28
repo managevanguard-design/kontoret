@@ -79,6 +79,7 @@ Et script, Claude selv har skrevet i projektet, kan køre uden at spørge.
 - **Lokal PC** kan køre spillets egne `npm`-scripts og værkstedets "Kør det hele" uden AI.
 - **Trafiklys:** klik på Grok i Overblik (M). Gul sparer på Grok. Rød spørger før tunge opgaver. Grok bliver aldrig spurgt om sin kvote.
 - **Claude-pause** ses i svaret fra Claude Code. Opgaver går i kø og flyttes kun til Grok, hvis du beder om det.
+- **Claude-forbrug** læses fra Claude Codes egne sessionsfiler og fra de kørsler, Kontoret selv starter. Login-filer bliver aldrig åbnet.
 - Alt ligger i `%APPDATA%/Kontoret/usage-state.json`.
 
 ## Møbler, teksturer og lys
@@ -119,3 +120,6 @@ Et script, Claude selv har skrevet i projektet, kan køre uden at spørge.
 - På Windows læses `ROUTINE_WEBHOOK_SECRET` også fra brugerens miljø, når Explorer ikke er genstartet. "Tjek igen" henter den.
 - Mens et trin kører, viser bordet og Studio status en lille fremdriftslinje med hvad der sker, og hvor længe det har kørt.
 - Claude kan arbejde på to forskellige spil ad gangen (`claudeMaxConcurrent`, standard 2). Samme mappe kører stadig kun én opgave.
+- Studio status viser Claudes 5-timers og 7-dages kvote, dagens tokens og pris. Er kvoten næsten brugt, kører kun ét spil ad gangen.
+- Når Claude holder pause eller Grok er på rød, kan lokale jobs og trin 7-8 stadig køre. Bordet viser kun den lokale fortsættelse, mens AI ikke kan tage trinnet.
+- Bordet og Studio status er strammet op: ét hovedtryk, tynd fremdrift, og detaljer gemt under Detaljer.

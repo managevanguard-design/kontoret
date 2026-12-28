@@ -146,7 +146,14 @@ export interface UsageState {
   grokCapacity: Capacity;
   grokNote: string;
   grokUpdatedAt: string;
-  claude: { status: "ready" | "cooldown"; cooldownUntil: string | null; runsToday: number; lastError: string | null };
+  claude: {
+    status: "ready" | "cooldown"; cooldownUntil: string | null; runsToday: number; lastError: string | null;
+    fiveHourPct?: number | null; fiveHourResetsAt?: string | null;
+    sevenDayPct?: number | null; sevenDayResetsAt?: string | null;
+    limitStatus?: "allowed" | "allowed_warning" | "rejected" | null;
+    tokens5h?: number; tokensToday?: number; costTodayUsd?: number;
+    activeModel?: string | null; usageUpdatedAt?: string | null;
+  };
   queue: { taskId: string; deskId: string; runner: Runner; prompt: string; reason: string }[];
 }
 export interface LocalJob { id: string; label: string }

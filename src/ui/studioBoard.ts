@@ -2,17 +2,18 @@ import * as THREE from "three";
 import type { MaterialLibrary } from "../engine/materials";
 import { box, mesh } from "../engine/geometry";
 import { deskById } from "../shared/registry";
+import { localFallbackFor } from "../shared/gamestart";
 import type { DeskDetail, DeskView, KontoretState, LiveProgress, Task } from "../shared/types";
 import type { SystemStats } from "../vite-env";
 
-const FONT = '"Segoe UI", system-ui, sans-serif';
+const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", system-ui, sans-serif';
 const CW = 1536, CH = 864;
 /** Display size in metres, 16:9 like the canvas */
 export const SCREEN_W = 3.4, SCREEN_H = (SCREEN_W * 9) / 16;
 const FLOOR1 = ["nf_hyperdome", "nf_redline", "nf_malecon", "nf_stormwatch", "nf_grok_visuals", "nf_paused"];
 
 type Tone = "work" | "queue" | "wait" | "ok" | "off" | "bad";
-const TONE: Record<Tone, string> = { work: "#ffb86b", queue: "#f2c94c", wait: "#ffe0b2", ok: "#8fc98a", bad: "#ef6a50", off: "#8a8074" };
+const TONE: Record<Tone, string> = { work: "#64b5ff", queue: "#ff9f0a", wait: "#f5f5f7", ok: "#32d74b", bad: "#ff453a", off: "#8e8e93" };
 
 export interface StudioData {
   state: KontoretState | null;
@@ -30,7 +31,7 @@ const OPEN = new Set(["queued", "running", "waiting_owner", "cooldown_hold", "re
 
 interface Line { text: string; tone?: Tone }
 interface LiveRow { title: string; label: string; pct: number; indeterminate?: boolean; elapsed: string; quiet: string }
-interface Card { kicker: string; status: string; tone: Tone; lines: Line[]; meter?: { label: string; pct: number }[]; lives?: LiveRow[] }
+interface Card { kicker: string; status: string; tone: Tone; lines: Line[]; meter?: { label: string; pct: number; quota?: boolean }[]; lives?: LiveRow[] }
 interface GameChip { title: string; label: string; tone: Tone; step: string; live?: LiveRow | null }
 
 const elapsedOf = (iso: string) => { const s = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000)); return `${Math.floor(s / 60)}m ${s % 60}s`; };
@@ -56,8 +57,20 @@ function claudeCard(d: StudioData): Card {
 
   const cap = Math.max(1, c.maxConcurrent ?? 2), busy = Math.max(c.runningTaskIds.length, running.length);
   if (busy && tone === "work") status = "Arbejder (" + busy + "/" + cap + ")";
+  const u = s.usage.claude ?? { status: "ready" as const, cooldownUntil: null, runsToday: 0, lastError: null };
+  const meter: { label: string; pct: number; quota?: boolean }[] = [];
+  const resetAt = (iso?: string | null) => (iso && !Number.isNaN(Date.parse(iso)) ? " · nulstiller kl. " + clock(iso) : "");
+  if (u.fiveHourPct != null) meter.push({ label: "5t kvote · " + Math.round(u.fiveHourPct) + " %" + resetAt(u.fiveHourResetsAt), pct: u.fiveHourPct, quota: true });
+  if (u.sevenDayPct != null) meter.push({ label: "7d kvote · " + Math.round(u.sevenDayPct) + " %" + resetAt(u.sevenDayResetsAt), pct: u.sevenDayPct, quota: true });
   const lines: Line[] = [];
   const lives: LiveRow[] = [];
+  const tok = (n: number) => (n >= 1_000_000 ? (n / 1_000_000).toLocaleString("da-DK", { maximumFractionDigits: 1 }) + "M" : n >= 1000 ? Math.round(n / 1000) + "k" : String(n));
+  if ((u.costTodayUsd ?? 0) > 0 || (u.tokensToday ?? 0) > 0 || (u.tokens5h ?? 0) > 0) {
+    lines.push({ text: "Forbrug i dag: $" + (u.costTodayUsd ?? 0).toLocaleString("da-DK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " · " + tok(u.tokensToday ?? 0) + " tok (5t: " + tok(u.tokens5h ?? 0) + ")" + (u.activeModel ? " · " + u.activeModel : "") });
+  } else if (u.activeModel) lines.push({ text: "Model: " + u.activeModel });
+  if (u.limitStatus === "allowed_warning" || (u.fiveHourPct ?? 0) >= 85 || (u.sevenDayPct ?? 0) >= 85) {
+    lines.push({ text: "Næsten opbrugt · nedskaleret til 1 kørsel ad gangen", tone: (u.fiveHourPct ?? 0) >= 85 || (u.sevenDayPct ?? 0) >= 85 ? "bad" : "queue" });
+  }
   if (running.length) for (const r of running.slice(0, cap)) {
     lines.push({ text: r.title + ": " + (r.live?.label || r.runners.claude.summary || r.summary || "arbejder"), tone: "work" });
     if (r.live) lives.push(liveRow(r.title, r.live));
@@ -72,7 +85,7 @@ function claudeCard(d: StudioData): Card {
   const all = tasksOf(d, "claude"), done = all.filter((t) => t.status === "done").length, open = all.filter((t) => OPEN.has(t.status)).length;
   lines.push({ text: "Login: " + login + " · " + (s.usage.claude?.runsToday ?? 0) + " kørsler i dag" });
   lines.push({ text: all.length ? "Opgaver: " + done + " færdige · " + open + " åbne" : "Åbne Claude-opgaver: " + (c.queued + c.runningTaskIds.length) });
-  return { kicker: "Claude Code", status, tone, lines, lives };
+  return { kicker: "Claude Code", status, tone, lines, meter, lives };
 }
 
 function grokCard(d: StudioData): Card {
@@ -124,6 +137,17 @@ function pcCard(d: StudioData): Card {
     lines.push({ text: "Værksted: ledigt" + (s?.localPc.openTasks ? " · " + s.localPc.openTasks + " åbne pc-opgaver" : "") });
     const busy = desks.filter((x) => x.floor === 1 && x.progress && x.state === "working");
     for (const b of busy.slice(0, 1)) lines.push({ text: b.title + " er i gang · trin " + b.progress!.step + " af 9 · " + b.progress!.name });
+  }
+  const u = s?.usage?.claude, aiDown = Boolean(s && (s.claude.cooldown || (u?.fiveHourPct ?? 0) >= 85 || (u?.sevenDayPct ?? 0) >= 85 || u?.limitStatus === "allowed_warning" || s.usage.grokCapacity === "red"));
+  if (aiDown && s) {
+    const ready = desks.filter((x) => x.floor === 1 && x.kind === "project").flatMap((desk) => {
+      const det = d.details[desk.id] ?? { jobs: [], workshop: false, tasks: [], asks: {}, grokFiles: [], game: false };
+      const fb = localFallbackFor(desk, det, s);
+      const step = desk.progress?.step;
+      if (fb.note || fb.job || step === 7 || step === 8 || det.jobs.length || det.workshop) return [desk.title + (step ? " (Trin " + step + ")" : "")];
+      return [];
+    });
+    lines.push({ text: ready.length ? "Kan fortsætte lokalt nu: " + ready.join(", ") : "Klar til lokale jobs uden AI", tone: "work" });
   }
   const load = sys ? Math.max(sys.cpuPct, sys.ramPct, sys.gpu?.pct ?? 0) : 0;
   const working = shop.some((w) => w.runners.local_pc.state === "working");
@@ -187,7 +211,7 @@ function drawCard(x: CanvasRenderingContext2D, c: Card, l: number, t: number, w:
     y += 38;
     roundRect(x, l + 30, y, w - 60, 14, 7); x.fillStyle = "#2a2621"; x.fill();
     const p = Math.max(0, Math.min(100, m.pct));
-    if (p > 0) { roundRect(x, l + 30, y, Math.max(14, ((w - 60) * p) / 100), 14, 7); x.fillStyle = p >= 85 ? TONE.bad : p >= 60 ? TONE.queue : TONE.work; x.fill(); }
+    if (p > 0) { roundRect(x, l + 30, y, Math.max(14, ((w - 60) * p) / 100), 14, 7); x.fillStyle = m.quota ? (p >= 85 ? TONE.bad : p >= 70 ? TONE.queue : TONE.ok) : p >= 85 ? TONE.bad : p >= 60 ? TONE.queue : TONE.work; x.fill(); }
     y += 34;
   }
   for (const live of c.lives ?? []) {
@@ -295,7 +319,7 @@ export class StudioOverlay {
       const b = el("article", "studio-block");
       b.append(el("div", "studio-kicker", c.kicker), el("div", "studio-status tone-" + c.tone, c.status));
       for (const mt of c.meter ?? []) {
-        const wrap = el("div", "studio-meter"), bar = el("div", "studio-bar"), fill = el("i", mt.pct >= 85 ? "bad" : mt.pct >= 60 ? "mid" : "");
+        const wrap = el("div", "studio-meter"), bar = el("div", "studio-bar"), fill = el("i", mt.quota ? (mt.pct >= 85 ? "bad" : mt.pct >= 70 ? "mid" : "ok") : mt.pct >= 85 ? "bad" : mt.pct >= 60 ? "mid" : "");
         fill.style.width = Math.max(0, Math.min(100, mt.pct)) + "%"; bar.append(fill); wrap.append(el("span", "", mt.label), bar); b.append(wrap);
       }
       for (const live of c.lives ?? []) {
@@ -310,12 +334,12 @@ export class StudioOverlay {
     };
     const strip = el("div", "studio-games");
     for (const g of m.games) {
-      const chip = el("div", "studio-game"); chip.style.borderLeftColor = TONE[g.tone];
-      chip.append(el("b", "", g.title), el("span", "tone-" + g.tone, g.label), el("small", "", g.live ? g.live.label + " · " + g.live.elapsed : g.step));
+      const chip = el("div", "studio-game");
+      chip.append(el("b", "", g.title), el("small", "", g.step), el("span", "tone-" + g.tone, g.label));
       if (g.live) { const bar = el("div", "studio-bar"), fill = el("i", g.live.indeterminate ? "pulse" : ""); fill.style.width = Math.max(0, Math.min(100, g.live.pct)) + "%"; bar.append(fill); chip.append(bar); }
       strip.append(chip);
     }
-    const games = el("article", "studio-block studio-wide"); games.append(el("div", "studio-kicker", "Spil · belastning"), strip);
+    const games = el("article", "studio-block studio-wide"); games.append(el("div", "studio-kicker", "Spil"), strip);
     this.body.replaceChildren(card(m.claude), card(m.grok), card(m.pc), games);
   }
 }

@@ -11,6 +11,7 @@ import { audit, writeAudit } from "./guardianAudit";
 import { jobsFor, openWorkshop, runJob, stopJobs, workshopIn, type RunningJob } from "./localJobs";
 import { CLAUDE_ONE_PASS, approvedIn, engineFor, isRepair, markedStep, finishPrompt, jobFixPrompt, pipelineStep, withoutMark } from "../src/shared/pipelineOrchestrator";
 import { claudeLive, grokLive, grokStage, workshopLive } from "./liveProgress";
+import { applyRateLimit, cachedLocalClaudeUsage, expireQuota, quotaTight, type ClaudeStreamUsage, type LimitStatus, type LocalClaudeUsage } from "./claudeUsage";
 
 export interface ControlConfig {
   grokWebhookUrl: string;
@@ -29,6 +30,8 @@ export interface ControlConfig {
   gamesRoot: string;
   /** Folder for usage-state.json */
   usageDir: string;
+  /** Claude Code's own folder. Tests point this at a temp dir. Never reads credentials. */
+  claudeDir?: string;
 }
 export interface ControlHost {
   emit: (state: KontoretState) => void;
@@ -37,7 +40,7 @@ export interface ControlHost {
   openUrl?: (url: string) => Promise<unknown>;
 }
 interface ExternalStatus { state?: string; summary?: string; updatedAt?: string; assets?: unknown; taskId?: string; lamp?: string; approval?: { required?: boolean; kind?: string; title?: string } }
-interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]>; loggedOut: boolean; /** Per desk: the last step the owner said yes to, and the last step that was built */ passed: Record<string, number>; built: Record<string, number>; /** Per desk: how often Kontoret has tried by itself at this step */ auto: Record<string, { step: number; finish: number; fix: number; fail: number }> }
+interface Memory { sessions: Record<string, string>; always: Record<string, string[]>; lastVisitAt: string | null; findings: number; cooldownSince: string | null; resetsAt: string | null; retryAt: number; runDay: string; runs: number; lastError: string | null; tries: number; dropped: Record<string, string[]>; loggedOut: boolean; /** Per desk: the last step the owner said yes to, and the last step that was built */ passed: Record<string, number>; built: Record<string, number>; /** Per desk: how often Kontoret has tried by itself at this step */ auto: Record<string, { step: number; finish: number; fix: number; fail: number }>; fiveHourPct?: number | null; fiveHourResetsAt?: string | null; sevenDayPct?: number | null; sevenDayResetsAt?: string | null; limitStatus?: LimitStatus | null; usageUpdatedAt?: string | null; costDay?: string; costTodayUsd?: number }
 
 const OPEN: Task["status"][] = ["queued", "running", "waiting_owner", "cooldown_hold", "ready_approval"];
 const KINDS: ApprovalKind[] = ["publish", "pricing", "external_message", "spend"];
@@ -75,6 +78,7 @@ export class Control {
   private lives = new Map<string, LiveProgress>();
   private liveAt = new Map<string, number>();
   private livePhase = new Map<string, string>();
+  private localUsage: LocalClaudeUsage = { tokens5h: 0, tokensToday: 0, costTodayUsd: 0, activeModel: null };
 
   constructor(readonly root: string, private cfg: ControlConfig, private host: ControlHost) {
     // The Drive letter may not be there yet. Then the local folder is used this time.
@@ -90,6 +94,7 @@ export class Control {
     for (const d of ["claude-bridge", "local", "guardian"]) fs.mkdirSync(path.join(this.root, d), { recursive: true });
     fs.mkdirSync(path.join(this.grokDir, "outbox"), { recursive: true });
     this.memory = { ...this.memory, ...readJson<Partial<Memory>>(path.join(this.root, "kontoret-memory.json")) };
+    this.refreshClaudeUsage();
     const u = readJson<Partial<UsageState>>(this.usageFile);
     if (u && ["green", "yellow", "red"].includes(u.grokCapacity ?? "")) this.grok = { capacity: u.grokCapacity!, note: String(u.grokNote ?? ""), at: String(u.grokUpdatedAt ?? "") };
     this.revision = readJson<KontoretState>(path.join(this.root, "kontoret-state.json"))?.revision ?? 0;
@@ -260,7 +265,7 @@ export class Control {
       if (this.closing || t.status === "cancelled" || t.status === "ready_approval") return;
       if (this.tasks.some((x) => x.deskId === desk.id && OPEN.includes(x.status) && markedStep(x.prompt) !== null)) return;
       this.look();
-      const a = this.tries(desk.id, s), start = (prompt: string) => { this.remember(); this.create(desk.id, prompt, ["claude"], { pipeline: true, auto: true }); };
+      const a = this.tries(desk.id, s), start = (prompt: string) => { this.remember(); const step = markedStep(prompt); this.create(desk.id, prompt, [step ? engineFor(step, desk) : "claude"], { pipeline: true, auto: true }); };
       const stop = (m: string) => { this.remember(); this.host.notify(desk.title, m); };
       if (how === "failed") {
         if (t.runner === "local_pc") return /punkter fejler/.test(text) && a.fix++ < 2 ? start(jobFixPrompt(desk.project, s, text)) : stop(`Trin ${s} stoppede. Se kortet på bordet`);
@@ -485,6 +490,7 @@ export class Control {
     t.agent = runner === "claude" ? "Claude Code" : runner === "grok" ? desk.defaultAgent ?? "Grok Bot" : "Peter";
     if (runner === "claude" && this.memory.cooldownSince) Object.assign(t, { status: "cooldown_hold", holdReason: "cooldown" });
     if (runner !== "local_pc") delete t.job;
+    // Local workshop and npm jobs never wait for Claude's pause or Grok's red light
     if (runner === "local_pc" && t.job) this.runLocal(t, desk);
     else if (runner === "local_pc") { t.status = "waiting_owner"; void this.host.openPath(this.workspace(desk)); }
     if (runner === "grok" && hold) t.holdReason = "grok";
@@ -540,10 +546,17 @@ export class Control {
   }
 
   private usage(): UsageState {
+    expireQuota(this.memory);
     const m = this.memory, held = this.tasks.filter((t) => t.status === "cooldown_hold" || (t.status === "queued" && (t.runner === "claude" || t.holdReason === "grok")));
     return {
       grokCapacity: this.grok.capacity, grokNote: this.grok.note, grokUpdatedAt: this.grok.at,
-      claude: { status: m.cooldownSince ? "cooldown" : "ready", cooldownUntil: m.cooldownSince ? m.resetsAt ?? new Date(m.retryAt).toISOString() : null, runsToday: m.runDay === now().slice(0, 10) ? m.runs : 0, lastError: m.lastError },
+      claude: {
+        status: m.cooldownSince ? "cooldown" : "ready", cooldownUntil: m.cooldownSince ? m.resetsAt ?? new Date(m.retryAt).toISOString() : null, runsToday: m.runDay === now().slice(0, 10) ? m.runs : 0, lastError: m.lastError,
+        fiveHourPct: m.fiveHourPct ?? null, fiveHourResetsAt: m.fiveHourResetsAt ?? null, sevenDayPct: m.sevenDayPct ?? null, sevenDayResetsAt: m.sevenDayResetsAt ?? null,
+        limitStatus: m.limitStatus ?? null, tokens5h: this.localUsage.tokens5h, tokensToday: this.localUsage.tokensToday,
+        costTodayUsd: Math.max(this.localUsage.costTodayUsd, m.costDay === now().slice(0, 10) ? m.costTodayUsd ?? 0 : 0),
+        activeModel: this.localUsage.activeModel, usageUpdatedAt: m.usageUpdatedAt ?? null,
+      },
       queue: held.map((t) => ({ taskId: t.id, deskId: t.deskId, runner: t.runner, prompt: markedStep(t.prompt) ? titleOf(t.prompt) : clamp(t.prompt, 90), reason: t.holdReason === "grok" ? "Grok er på rød" : t.status === "cooldown_hold" ? "Claude holder pause" : "Venter på tur" })),
     };
   }
@@ -578,7 +591,9 @@ export class Control {
       if (m > (this.grokSeen.get(d.id) ?? 0)) { this.grokSeen.set(d.id, m); this.readStatus("grok", d.id, true); }
     }
     if (this.look()) this.save();
+    if (this.refreshClaudeUsage()) this.save();
     if (this.memory.cooldownSince) {
+      // Local jobs keep running. Only Claude's own queue waits for the pause to end.
       if (Date.now() < this.memory.retryAt) return;
       Object.assign(this.memory, { cooldownSince: null, resetsAt: null, retryAt: 0 });
       for (const t of this.tasks) if (t.status === "cooldown_hold") { t.status = "queued"; t.holdReason = null; }
@@ -586,7 +601,7 @@ export class Control {
     }
     if (!this.bin || !this.login) return;
     // A few games at a time, never two tasks in the same folder. A run that waits for the owner does not hold up the next one.
-    const limit = Math.max(1, this.cfg.claudeMaxConcurrent ?? 2);
+    const limit = this.claudeLimit();
     while ([...this.runs.values()].filter((r) => !r.asking).length < limit) {
       const busy = new Set([...this.runs.keys()].map((id) => this.find(id)?.deskId));
       const next = this.tasks.find((t) => t.runner === "claude" && t.status === "queued" && !busy.has(t.deskId));
@@ -611,6 +626,7 @@ export class Control {
       onSession: (id) => { t.sessionId = id; },
       onText: (x) => { t.reply = x.slice(0, 6000); this.patch(t, { summary: clamp(x) }); },
       onProgress: (p) => { if (t.status === "running" || t.status === "waiting_owner") this.pushLive(t.id, claudeLive(p.turn, p.maxTurns, p.action, startedAt)); },
+      onUsage: (u) => this.takeUsage(u),
       onAsk: (a) => { this.asks.set(t.id, a); this.pushLive(t.id, claudeLive(this.lives.get(t.id)?.turn ?? 0, maxTurns, "Venter på godkendelse", startedAt), true); this.patch(t, { status: "waiting_owner" }); this.host.notify(desk.title, a.title); setImmediate(() => this.tick()); },
       onAskGone: () => { this.asks.delete(t.id); if (t.status === "waiting_owner") this.patch(t, { status: "running" }); },
       onDone: (r) => {
@@ -666,7 +682,7 @@ export class Control {
     const open = (r: Runner) => this.tasks.filter((t) => t.runner === r && OPEN.includes(t.status));
     return {
       schemaVersion: SCHEMA, revision: this.revision, updatedAt: now(), writer: "electron",
-      claude: { installed: Boolean(this.bin), loggedIn: this.login, cooldown: cool, cooldownSince: this.memory.cooldownSince, resetsAt: this.memory.resetsAt, runningTaskIds: [...this.runs.keys()], queued: open("claude").filter((t) => t.status === "queued" || t.status === "cooldown_hold").length, maxConcurrent: Math.max(1, this.cfg.claudeMaxConcurrent ?? 2) },
+      claude: { installed: Boolean(this.bin), loggedIn: this.login, cooldown: cool, cooldownSince: this.memory.cooldownSince, resetsAt: this.memory.resetsAt, runningTaskIds: [...this.runs.keys()], queued: open("claude").filter((t) => t.status === "queued" || t.status === "cooldown_hold").length, maxConcurrent: this.claudeLimit() },
       grok: { transport: this.webhook ? "webhook" : "drive", webhookConfigured: this.webhook, missing: this.webhook ? null : /^https?:\/\//.test(this.cfg.grokWebhookUrl) ? "secret" : "url", connected: this.webhook || Boolean(this.cfg.driveSyncRoot), activeTasks: open("grok").length },
       localPc: { openTasks: open("local_pc").length },
       usage: this.usage(),
@@ -807,6 +823,24 @@ export class Control {
   private patch(t: Task, p: Partial<Task>): void { Object.assign(t, p, { updatedAt: now() }); this.save(); }
   private stamp(): string { const d = new Date(), p = (n: number) => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; }
   private remember(): void { try { writeJson(path.join(this.root, "kontoret-memory.json"), this.memory); } catch { /* saved again with the next change */ } }
+  private claudeLimit(): number {
+    const n = Math.max(1, this.cfg.claudeMaxConcurrent ?? 2);
+    return quotaTight(this.memory) ? 1 : n;
+  }
+  private refreshClaudeUsage(): boolean {
+    const before = JSON.stringify({ q: [this.memory.fiveHourPct, this.memory.sevenDayPct, this.memory.limitStatus, this.memory.fiveHourResetsAt, this.memory.sevenDayResetsAt], l: this.localUsage });
+    if (expireQuota(this.memory)) this.remember();
+    this.localUsage = cachedLocalClaudeUsage(this.cfg.claudeDir);
+    return before !== JSON.stringify({ q: [this.memory.fiveHourPct, this.memory.sevenDayPct, this.memory.limitStatus, this.memory.fiveHourResetsAt, this.memory.sevenDayResetsAt], l: this.localUsage });
+  }
+  private takeUsage(u: ClaudeStreamUsage): void {
+    if (u.kind === "rate_limit") { applyRateLimit(this.memory, u); expireQuota(this.memory); this.remember(); this.save(); return; }
+    const day = now().slice(0, 10);
+    if (this.memory.costDay !== day) Object.assign(this.memory, { costDay: day, costTodayUsd: 0 });
+    this.memory.costTodayUsd = (this.memory.costTodayUsd ?? 0) + (u.costUsd ?? 0);
+    if (u.model) this.localUsage = { ...this.localUsage, activeModel: u.model };
+    this.memory.usageUpdatedAt = now(); this.remember(); this.save();
+  }
   private save(wait = 60): void {
     this.stateTimer ??= setTimeout(() => { try { this.write(); } catch { this.stateTimer = null; if (!this.closing) this.save(1000); } }, wait); // locked by a sync program: try again
   }
