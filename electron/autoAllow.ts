@@ -466,13 +466,7 @@ function outsideLook(v: string, head: string, args: string[], scope: AllowScope)
   }
   if (!LIST_HEADS.has(head)) return false;
   const rec = args.some((a) => /^-r(e(c(u(r(s(e?)?)?)?)?)?)?$|^-dep?t?h?$|^\/s$|^--recursive$/i.test(a) || /^-[A-Za-z]*R/.test(a));
-  if (!rec) return true;
-  // Recursive search under home is allowed ONLY when constrained by a specific non-sensitive -Filter or -Include (no * / *.*)
-  const fi = args.findIndex((a) => /^-(filter|include)$/i.test(a));
-  if (fi < 0 || fi + 1 >= args.length) return false;
-  const pat = args[fi + 1];
-  if (!pat || /^\*(\.\*)?$/.test(pat.trim()) || SENSITIVE.test(pat)) return false;
-  return true;
+  return !rec; // the whole home folder or Downloads is never searched through
 }
 
 /** Checks one simple command: known harmless program, and every path stays inside the project */
